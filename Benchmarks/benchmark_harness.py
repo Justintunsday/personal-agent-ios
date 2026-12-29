@@ -10,6 +10,7 @@ import json
 import math
 from pathlib import Path
 import platform
+import shutil
 import subprocess
 import tempfile
 import time
@@ -40,10 +41,13 @@ def run_benchmark(agentd_bin: Path, iterations: int) -> dict:
                 errors += 1
 
     samples_ms.sort()
+    is_ios = platform.system() == "Darwin" and (
+        Path("/var/jb").exists() or shutil.which("jbroot") is not None
+    )
     return {
         "benchmark": "agentd_cold_startup_sqlite_wal_ipc_handshake_diagnostics",
         "environment": f"{platform.system()}-{platform.machine()}",
-        "is_ios_device": False,
+        "is_ios_device": is_ios,
         "sample_count": iterations,
         "success_count": len(samples_ms),
         "error_rate": errors / max(1, iterations),
@@ -51,7 +55,11 @@ def run_benchmark(agentd_bin: Path, iterations: int) -> dict:
         "p90_ms": round(percentile(samples_ms, 90), 2),
         "p95_ms": round(percentile(samples_ms, 95), 2),
         "max_ms": round(max(samples_ms) if samples_ms else 0.0, 2),
-        "note": "Host-only cold-process startup + SQLite WAL + authenticated Unix socket IPC smoke benchmark; NOT a vPhone or physical iPhone measurement.",
+        "note": (
+            "On-device cold-process startup + SQLite WAL + authenticated Unix socket IPC smoke benchmark."
+            if is_ios
+            else "Host-only cold-process startup + SQLite WAL + authenticated Unix socket IPC smoke benchmark; NOT a vPhone or physical iPhone measurement."
+        ),
     }
 
 

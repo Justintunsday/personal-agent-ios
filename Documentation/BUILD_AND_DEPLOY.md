@@ -1,4 +1,4 @@
-# Build, Test & RootHide Deployment Guide (Phase 0–5)
+# Build, Test & RootHide Deployment Guide (Phase 0–6 Ready)
 
 ## 1. Host Build & Automated Test Verification (Ubuntu 24.04 / macOS + Swift 6.0+)
 
@@ -11,17 +11,18 @@
 swift build
 ```
 
-### Run All 6 Automated Swift Test Suites (66 Tests) & Packaging Tests (3 Tests)
+### Run All 6 Automated Swift Test Suites (71 Tests), Privacy Audit & Packaging/Tooling Tests (6 Tests)
 ```bash
 swift test
+python3 scripts/privacy_and_repo_audit.py
 python3 -m unittest discover -s Tests/Fixtures -v
 ```
 Suites covered:
-1. `PersonalAgentUnitTests` (37 tests): Crypto NIST/RFC4231 vectors, RootHide `.jbroot` discovery, path traversal/symlink escape blocking, 8-flag `CapabilityRegistry` granularity, Flash thinking-off + SSE reasoning filter, `ios-control-bridge.result.v1` exit-code & readback tolerance checks, `POSIXSubprocessRunner`, `ObjectReferenceStore`, `ConversationSummarizer`, **21 BridgeChat CommonMark/GFM `MarkdownDocument` tests**, Phase 4 `IRB1WireCodec` / `VisualObservationGuard` / `OpenCodeSupervisor` / `RestrictedMCPProxy`, and **Phase 5 `CodexEntitlementAuditor` / `CodexWireProtocol` / `CodexExecutionGateway` / `SystemEntryGateway` / `LocalModelRuntimeGateway`** tests.
+1. `PersonalAgentUnitTests` (39 tests): Crypto NIST/RFC4231 vectors, RootHide `.jbroot` discovery, path traversal/symlink escape blocking, 8-flag `CapabilityRegistry` granularity, Flash thinking-off + SSE reasoning filter, `ios-control-bridge.result.v1`, `POSIXSubprocessRunner`, `ObjectReferenceStore`, `ConversationSummarizer`, **21 BridgeChat CommonMark/GFM `MarkdownDocument` tests**, Phase 4 `IRB1WireCodec` / `VisualObservationGuard` / `OpenCodeSupervisor` / `RestrictedMCPProxy`, Phase 5 `CodexEntitlementAuditor` / `CodexWireProtocol` / `CodexExecutionGateway` / `SystemEntryGateway` / `LocalModelRuntimeGateway`, and **Phase 6 Visual Edge (UTF-16 Emoji/Chinese, resize, focus loss, occlusion, cancel) + Spec §27.5 Data Privacy Audit** tests.
 2. `PersonalAgentIntegrationTests` (10 tests): All 16 Spec §6.5 IPC methods over live authenticated Unix Domain Sockets + SQLite WAL/FTS5, live local TCP HTTP SSE streaming server, real multi-process `agentd -> agent-execd` IPC, Phase 2 L2 multi-step workflow acceptance tests, and 4 Phase 3 real-HTTP Mock `dots-bridge` end-to-end tests.
-3. `PersonalAgentSecurityTests` (10 tests): P3 forbidden tools, read-only network writes, out-of-range params, HMAC permit tampering/replay/expiry/generation-rotation, lock screen write block, pre-auth revocation, P2 sensitive write approval-only & pre-auth rejection, authorized-root `files.list`/`files.read` traversal & symlink-escape defense-in-depth, provider consent & switch check, embedded secret local pre-flight block, unauthenticated IPC rejection, Phase 3–4 Indirect Prompt Injection Adversarial Matrix, and **Phase 5 Mach-O embedded entitlement scanning + Siri Native Bridge approval & lock-screen security tests**.
+3. `PersonalAgentSecurityTests` (10 tests): P3 forbidden tools, read-only network writes, out-of-range params, HMAC permit tampering/replay/expiry/generation-rotation, lock screen write block, pre-auth revocation, P2 sensitive write approval-only & pre-auth rejection, authorized-root `files.list`/`files.read` traversal & symlink-escape defense-in-depth, provider consent & switch check, embedded secret local pre-flight block, unauthenticated IPC rejection, Phase 3–4 Indirect Prompt Injection Adversarial Matrix, and Phase 5 Mach-O embedded entitlement scanning + Siri Native Bridge approval & lock-screen security tests.
 4. `PersonalAgentSemanticsTests` (2 tests): Spec §9.3 mandatory cases + **540+ Chinese adversarial safety utterances** across all 12 categories asserting **0 unauthorized side effects**.
-5. `PersonalAgentRecoveryTests` (5 tests): **1,000 duplicate `SubmitMessage` submissions**, **1,000 duplicate Inbox events**, late reply after cancel protection, crash/restart `Running -> Unknown` recovery, RootHide bootstrap change detection, Spec §15.2 `UnknownReconciler`, and Spec §17.6 weekday 22:00 volume <= 25% `PreAuthorizationRuleRunner`.
+5. `PersonalAgentRecoveryTests` (8 tests): **1,000 duplicate `SubmitMessage` submissions**, **1,000 duplicate Inbox events**, late reply after cancel protection, crash/restart `Running -> Unknown` recovery, RootHide bootstrap change detection, Spec §15.2 `UnknownReconciler`, Spec §17.6 weekday 22:00 volume <= 25% `PreAuthorizationRuleRunner`, plus **Phase 6 post-approval parameter tampering, expired approval, mid-task authorization revocation, out-of-order inbox events, and 200-cycle accelerated endurance stress (4 daemon restarts)**.
 6. `PersonalAgentDeviceFixtureTests` (2 tests): All 3 Spec §26 Phase 1 core demo scenarios with isolated fixture `iosctl` (strictly tagged `FIXTURE_TESTED`/`HOST_TESTED`), readback drift downgrade, timeout `Unknown`, and host latency baseline.
 
 ### Run Local Daemon Smoke, Multi-Process Broker & Phase 0 Probe
@@ -51,8 +52,8 @@ What this verifies automatically:
 - Compiles `PersonalAgent.app` with `-D PERSONAL_AGENT_IOS26` and checks linked `glassEffect`/`GlassEffectContainer` symbols (`nm -u`) and `vtool -show-build` SDK 26.
 - Compiles `agentd`, `agent-execd`, `agentd-launcher`, `agent-execd-launcher` for `arm64-apple-ios`.
 - Signs executables with least-privilege entitlements (`container-required = false` for daemons) and packages both:
-  - RootHide: `com.personalagent.ios_0.1.0-phase1_iphoneos-arm64e.deb` (unprefixed layout, zero `var/jb` paths)
-  - Rootless: `com.personalagent.ios_0.1.0-phase1_iphoneos-arm64.deb` (`var/jb/` layout)
+  - RootHide: `com.personalagent.ios_0.6.0-phase6-ready_iphoneos-arm64e.deb` (unprefixed layout, zero `var/jb` paths)
+  - Rootless: `com.personalagent.ios_0.6.0-phase6-ready_iphoneos-arm64.deb` (`var/jb/` layout)
 - Runs `Packaging/RootHide/verify_package.py` checking Debian archive integrity, non-root `UserName=mobile` LaunchDaemons, `sh -n` maintainer scripts, zero `node26`/`opencode`/`codex` dependencies, and Mach-O `arm64` / `PLATFORM_IOS` headers.
 
 ### Theos Alternative for C Launchers
@@ -61,7 +62,7 @@ THEOS=~/theos make -C Packaging/TheosLauncher FINALPACKAGE=1 THEOS_PACKAGE_SCHEM
 THEOS=~/theos make -C Packaging/TheosLauncher FINALPACKAGE=1 THEOS_PACKAGE_SCHEME=rootless
 ```
 
-## 3. Target vPhone Installation & Phase 0 Acceptance Procedure
+## 3. One-Shot Target vPhone Installation & Acceptance Procedure (Phase 0–6 Consolidated)
 
 > **Important**: Never test RootHide binaries by manually copying them to `/var/mobile` (trustcache & entitlements will not apply). Always install via `dpkg -i`.
 
@@ -69,16 +70,27 @@ THEOS=~/theos make -C Packaging/TheosLauncher FINALPACKAGE=1 THEOS_PACKAGE_SCHEM
    ```sh
    dpkg --print-architecture   # Expect: iphoneos-arm64e
    ```
-2. Install the RootHide `.deb`:
+2. Install the RootHide `.deb` downloaded from GitHub Actions `personal-agent-ios26-artifacts`:
    ```sh
-   dpkg -i com.personalagent.ios_0.1.0-phase1_iphoneos-arm64e.deb
+   dpkg -i com.personalagent.ios_0.6.0-phase6-ready_iphoneos-arm64e.deb
    ```
-3. Run Phase 0 baseline probe as **`mobile` (UID 501)** (NEVER root):
+3. Run the **turnkey one-shot acceptance collector** (automatically executes `agentd --probe`, `agentd --smoke`, and `agent-execd --smoke` strictly as UID 501 `mobile`, audits LaunchDaemons & Codex §11.5 Mach-O entitlements, runs `Benchmarks/benchmark_harness.py`, and generates Spec §28 JSON + Spec §32 9-section Markdown):
+   ```sh
+   python3 scripts/vphone_one_shot_verify.py \
+     --mode live-device \
+     --device-kind vphone \
+     --deb com.personalagent.ios_0.6.0-phase6-ready_iphoneos-arm64e.deb \
+     --output-json Evidence/vphone-evidence.json \
+     --output-md Evidence/vphone-report.md
+   ```
+   *(On Ubuntu/macOS hosts, `--mode dry-run-host` exercises the identical pipeline and strictly marks output `HOST_TESTED` — never `VPHONE_VERIFIED` or `DEVICE_VERIFIED`.)*
+4. Or run individual checks manually as **`mobile` (UID 501)** (NEVER root):
    ```sh
    su mobile -c "$(jbroot /)/usr/libexec/personal-agent/agentd-launcher --probe" > phase0-vphone-probe.json
-   ```
-4. Verify `launchd` service status (`UserName=mobile`) and run `--smoke`:
-   ```sh
    su mobile -c "$(jbroot /)/usr/libexec/personal-agent/agentd-launcher --smoke"
    ```
-5. Record concrete results, artifact SHA-256, OS Build, UID, and unverified boundaries into `Evidence/` following `Evidence/device-verification-template.json`.
+5. Run the privacy audit before committing any generated report to git:
+   ```sh
+   python3 scripts/privacy_and_repo_audit.py
+   ```
+6. See `Evidence/PHASE6_OFFLINE_STABILITY_AND_RUNBOOK.md` for the full consolidated vPhone + physical iPhone one-shot checklist.

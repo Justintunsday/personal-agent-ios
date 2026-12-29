@@ -7,6 +7,10 @@ public enum SecretRedactor {
         ("Bearer\\s+[A-Za-z0-9._~+/=-]{8,}", "Bearer ***REDACTED***"),
         ("(?i)(api[_-]?key|token|secret|password|authorization)\\s*[:=]\\s*[\"']?[A-Za-z0-9._~+/=-]{8,}[\"']?", "$1=***REDACTED***"),
         ("\\bsk-[A-Za-z0-9_-]{12,}\\b", "***REDACTED_KEY***"),
+        ("\\bgh[pousr]_[A-Za-z0-9]{20,}\\b", "***REDACTED_GH_TOKEN***"),
+        ("\\bAKIA[0-9A-Z]{16}\\b", "***REDACTED_AWS_KEY***"),
+        ("\\bAIza[0-9A-Za-z_-]{35}\\b", "***REDACTED_GCP_KEY***"),
+        ("\\beyJ[A-Za-z0-9_-]{10,}\\.[A-Za-z0-9_-]{10,}\\.[A-Za-z0-9_-]{8,}\\b", "***REDACTED_JWT***"),
         ("-----BEGIN [A-Z ]*PRIVATE KEY-----[\\s\\S]*?-----END [A-Z ]*PRIVATE KEY-----", "***REDACTED_PRIVATE_KEY***")
     ]
 
@@ -24,11 +28,15 @@ public enum SecretRedactor {
         return out
     }
 
-    /// Local pre-flight privacy check detecting raw secrets/credentials in user messages before cloud transmission (Spec §14.3).
+    /// Local pre-flight privacy check detecting raw secrets/credentials in user messages before cloud transmission (Spec §14.3, §27.5).
     public static func detectEmbeddedSecretReason(in text: String) -> String? {
         let checks: [(pattern: String, label: String)] = [
             ("-----BEGIN [A-Z ]*PRIVATE KEY-----", "private_key_block"),
             ("\\bsk-[A-Za-z0-9_-]{16,}\\b", "api_key_token"),
+            ("\\bgh[pousr]_[A-Za-z0-9]{20,}\\b", "github_pat_token"),
+            ("\\bAKIA[0-9A-Z]{16}\\b", "aws_access_key"),
+            ("\\bAIza[0-9A-Za-z_-]{35}\\b", "google_api_key"),
+            ("\\beyJ[A-Za-z0-9_-]{10,}\\.[A-Za-z0-9_-]{10,}\\.[A-Za-z0-9_-]{8,}\\b", "jwt_token"),
             ("Bearer\\s+[A-Za-z0-9._~+/=-]{16,}", "bearer_token"),
             ("(?i)(p12_password|pairing_token|oauth_secret|client_secret)\\s*[:=]\\s*\\S{8,}", "service_credential")
         ]

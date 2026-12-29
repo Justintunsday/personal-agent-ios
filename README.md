@@ -1,6 +1,6 @@
 # Personal Agent for iOS (`personal-agent-ios`)
 
-> **Status**: Phase 0–5 Offline Engineering Core Complete & Dual-Platform CI Verified — Core Engine/Packaging (Phase 0–1), L2 Multi-Step Workflow + Multi-Process `agent-execd` + `UnknownReconciler` + Bounded `PreAuthorizationRuleRunner` (Phase 2), Reliable Async Dot Gateway (Phase 3), `IRB1WireCodec` + `VisualObservationGuard` + Headless `OpenCodeSupervisor` + `RestrictedMCPProxy` (Phase 4), `CodexExecutionGateway` (§11.5 isolation gate + reviewable task bundle fallback) + `SystemEntryGateway` (Siri/App Intents/Widget/Live Activity via `agentd`) + `LocalModelRuntimeGateway` (Phase 5), and **69 Automated Tests** (**66 Swift + 3 Python Packaging**, 0 failures; `HOST_TESTED` / `FIXTURE_TESTED`; `macos-26` + `Xcode 26.2` iOS 26 Liquid Glass App & RootHide/Rootless `.deb` `BUILD_PASSED`; live vPhone iOS 26.6.2 `VPHONE_VERIFIED` pending physical/vPhone host).
+> **Status**: Phase 0–6 Offline Engineering Complete & Dual-Platform CI Verified — Core Engine/Packaging (Phase 0–1), L2 Multi-Step Workflow + Multi-Process `agent-execd` + `UnknownReconciler` + Bounded `PreAuthorizationRuleRunner` (Phase 2), Reliable Async Dot Gateway (Phase 3), `IRB1WireCodec` + `VisualObservationGuard` + Headless `OpenCodeSupervisor` + `RestrictedMCPProxy` (Phase 4), `CodexExecutionGateway` (§11.5 isolation gate + task bundle fallback) + `SystemEntryGateway` (Siri/Intents/Widget/Live Activity via `agentd`) + `LocalModelRuntimeGateway` (Phase 5), Accelerated 200-Cycle Endurance/Reliability/Visual-Edge/Privacy Audit + Turnkey One-Shot vPhone Evidence Collector (Phase 6 prep), and **77 Automated Tests** (**71 Swift + 6 Python Packaging/Privacy/Tooling**, 0 failures; `HOST_TESTED` / `FIXTURE_TESTED`; `macos-26` + `Xcode 26.2` iOS 26 Liquid Glass App & RootHide/Rootless `.deb` `BUILD_PASSED`; live vPhone iOS 26.6.2 `VPHONE_VERIFIED` pending single-session device verification).
 >
 > **Primary Target**: RootHide / iOS 26.6.2 (Build `23G90` to be verified at runtime) / vPhone / `iphoneos-arm64e`
 > **Secondary Compatibility**: Dopamine Rootless / iOS 16.1.1 (`20B101`) / `iphoneos-arm64`
@@ -20,15 +20,17 @@ A unified, native-first, locally controlled Personal AI Agent for jailbroken iPh
 - `AgentCore/`: `SQLiteStore` (WAL + FTS5 + schema v3), `PolicyEngine`, `PreAuthorizationRuleRunner`, `SemanticSafetyGuard`, `ContextBuilder`, `ObjectReferenceStore`, `ConversationSummarizer`, `TaskScheduler`, `UnknownReconciler`, `ReplyCoordinator`, `MemoryService`, `WorkflowEngine`, `DotSyncCoordinator`, `VisualObservationGuard`, `RestrictedMCPProxy`, `SystemEntryGateway`, `LocalModelRuntimeGateway`, `ExecutionBrokerEngine`, and `AgentOrchestrator`.
 - `Services/`: Authenticated `IPC` (`UnixDomainSocketIPCServer/Client`, `RemoteIPCExecutionBroker`, `IPCAuthenticator`, `XPCTransport`), `AgentDaemon` (`agentd`), `ExecutionBroker` (`agent-execd`), and `NotificationService`.
 - `App/`: Native SwiftUI iOS 26 Liquid Glass client adapted from BridgeChat v0.5.0 & `dots-bridge-client`, plus cross-platform `App/MarkdownCore` (`PersonalAgentMarkdown` library).
-- `Packaging/`: Compiled C Mach-O non-root launchers + Theos `Makefile`, non-root `mobile` LaunchDaemon plists, minimal RootHide entitlements (`container-required = false`), deterministic RootHide/Rootless `.deb` builder (`package_deb.py`) & verifier (`verify_package.py`).
-- `Tests/`: 6 Swift test targets (**66 tests**) + Python packaging suite (**3 tests**).
-- `Documentation/` & `Evidence/`: [REPO_ANALYSIS.md](Documentation/REPO_ANALYSIS.md), [BUILD_AND_DEPLOY.md](Documentation/BUILD_AND_DEPLOY.md), [PHASE0_PHASE1_GAP_MATRIX.md](Evidence/PHASE0_PHASE1_GAP_MATRIX.md), [PHASE2_VERIFICATION_MATRIX.md](Evidence/PHASE2_VERIFICATION_MATRIX.md), [PHASE3_PHASE4_VERIFICATION_MATRIX.md](Evidence/PHASE3_PHASE4_VERIFICATION_MATRIX.md), [PHASE5_VERIFICATION_MATRIX.md](Evidence/PHASE5_VERIFICATION_MATRIX.md), and `device-verification-template.json`.
+- `Packaging/` & `scripts/`: Compiled C Mach-O non-root launchers + Theos `Makefile`, non-root `mobile` LaunchDaemon plists, minimal RootHide entitlements (`container-required = false`), deterministic `.deb` builder/verifier, `build_ios_app.py` (Xcode 26 Liquid Glass), `privacy_and_repo_audit.py` (Spec §27.5), and `vphone_one_shot_verify.py` (turnkey Spec §28/§32 device acceptance).
+- `Tests/`: 6 Swift test targets (**71 tests**) + Python packaging/privacy/tooling suite (**6 tests**).
+- `Documentation/` & `Evidence/`: [REPO_ANALYSIS.md](Documentation/REPO_ANALYSIS.md), [BUILD_AND_DEPLOY.md](Documentation/BUILD_AND_DEPLOY.md), [PHASE0_PHASE1_GAP_MATRIX.md](Evidence/PHASE0_PHASE1_GAP_MATRIX.md), [PHASE2_VERIFICATION_MATRIX.md](Evidence/PHASE2_VERIFICATION_MATRIX.md), [PHASE3_PHASE4_VERIFICATION_MATRIX.md](Evidence/PHASE3_PHASE4_VERIFICATION_MATRIX.md), [PHASE5_VERIFICATION_MATRIX.md](Evidence/PHASE5_VERIFICATION_MATRIX.md), [PHASE6_OFFLINE_STABILITY_AND_RUNBOOK.md](Evidence/PHASE6_OFFLINE_STABILITY_AND_RUNBOOK.md), and `device-verification-template.json`.
 
 ## Quick Verification
 
 ```bash
 swift build
 swift test --verbose
+python3 scripts/privacy_and_repo_audit.py
+python3 -m unittest discover -s Tests/Fixtures -v
 python3 Packaging/RootHide/package_deb.py --scheme both --output-dir build/packages
 python3 Packaging/RootHide/verify_package.py build/packages/*.deb
 ```

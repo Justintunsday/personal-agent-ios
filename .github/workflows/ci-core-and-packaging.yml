@@ -43,3 +43,8 @@ jobs:
         run: |
           python3 Packaging/RootHide/package_deb.py --scheme both --output-dir build/ci-packages
           python3 Packaging/RootHide/verify_package.py build/ci-packages/*.deb
+
+      - name: Run Spec §27.5 Repository Privacy Audit & Tooling/Packaging Tests
+        run: |
+          python3 scripts/privacy_and_repo_audit.py
+          python3 -m unittest discover -s Tests/Fixtures -v
