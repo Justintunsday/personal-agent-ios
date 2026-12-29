@@ -24,14 +24,31 @@ public enum PermitValidationResult: Sendable, Equatable {
 /// - All single-use permits are HMAC-signed and bound to TaskID, DeviceID, DaemonGeneration, Tool, CanonicalParams, Target, and Expiry.
 public actor PolicyEngine {
     public static let allowedPhase1Operations: Set<String> = [
+        // P0 Read-only operations
         "device.info",
         "settings.get",
-        "settings.set",
         "weather.current",
         "weather.forecast",
         "alarms.list",
+        "calendar.list",
         "calendar.events",
-        "reminders.list"
+        "reminders.lists",
+        "reminders.list",
+        "files.list",
+        "files.read",
+        // P1 Low-risk reversible writes
+        "settings.set",
+        // P2 Sensitive writes (ALWAYS require per-action confirmation; never pre-authorized)
+        "reminders.create",
+        "reminders.update",
+        "reminders.complete",
+        "reminders.delete",
+        "calendar.event_create",
+        "calendar.event_delete",
+        "alarms.create",
+        "alarms.update",
+        "alarms.set_enabled",
+        "alarms.delete"
     ]
 
     public static let readOnlySettings: Set<String> = ["wifi", "bluetooth", "airplane"]
@@ -54,17 +71,28 @@ public actor PolicyEngine {
     private let store: SQLiteStore
     private var consumedPermitIDs: Set<String> = []
     private var deviceLocked: Bool = false
+    private var authorizedFileRoots: [String] = []
 
     public init(
         deviceID: String,
         daemonGenerationID: String,
         permitSigningKey: Data = CryptoUtilities.randomBytes(count: 32),
-        store: SQLiteStore
+        store: SQLiteStore,
+        authorizedFileRoots: [String] = []
     ) {
         self.deviceID = deviceID
         self.daemonGenerationID = daemonGenerationID
         self.permitSigningKey = permitSigningKey
         self.store = store
+        self.authorizedFileRoots = authorizedFileRoots
+    }
+
+    public func setAuthorizedFileRoots(_ roots: [String]) {
+        self.authorizedFileRoots = roots
+    }
+
+    public func getAuthorizedFileRoots() -> [String] {
+        authorizedFileRoots
     }
 
     public func setDeviceLocked(_ locked: Bool) {
@@ -128,7 +156,8 @@ public actor PolicyEngine {
         taskID: String,
         capability: CapabilityRecord?,
         explicitUserApprovalID: String? = nil,
-        allowDiagnosticUnverified: Bool = false
+        allowDiagnosticUnverified: Bool = false,
+        now: Date = Date()
     ) async -> PolicyDecision {
         let operation = proposal.targetCapability.trimmingCharacters(in: .whitespacesAndNewlines)
 
@@ -141,7 +170,7 @@ public actor PolicyEngine {
 
         // 2. Tool allowlist check
         guard Self.allowedPhase1Operations.contains(operation) else {
-            await recordAudit(taskID: taskID, category: "policy", action: operation, decision: "denied_not_allowlisted", detail: "Operation not in Phase 1 whitelist")
+            await recordAudit(taskID: taskID, category: "policy", action: operation, decision: "denied_not_allowlisted", detail: "Operation not in allowlist")
             return .deny(risk: .p3Forbidden, code: "tool_not_allowlisted", reason: "工具 \(operation) 不在允许白名单内。")
         }
 
@@ -183,8 +212,7 @@ public actor PolicyEngine {
 
         // 5. P0 Read-Only: allow if non-private or authorized
         if validated.risk == .p0ReadOnly {
-            // Private reads (calendar/reminders/weather) still require explicit consent or approval
-            let requiresPrivacyGrant = ["calendar.events", "reminders.list", "weather.current", "weather.forecast"].contains(operation)
+            let requiresPrivacyGrant = ["calendar.list", "calendar.events", "reminders.lists", "reminders.list", "weather.current", "weather.forecast"].contains(operation)
             if requiresPrivacyGrant && explicitUserApprovalID == nil {
                 if let cap = capability, !cap.flags.authorized {
                     return .requireApproval(
@@ -214,7 +242,8 @@ public actor PolicyEngine {
                 operation: operation,
                 targetResource: validated.targetResource,
                 params: validated.params,
-                requireAllowWhileLocked: true
+                requireAllowWhileLocked: true,
+                now: now
             )
             if matchingRule == nil {
                 await recordAudit(taskID: taskID, category: "policy", action: operation, decision: "denied_locked", detail: "Device locked; write blocked")
@@ -230,7 +259,7 @@ public actor PolicyEngine {
                   approval.operation == operation,
                   approval.targetResource == validated.targetResource,
                   approval.normalizedParamsJSON == canonicalJSON,
-                  approval.expiresAt > Date() else {
+                  approval.expiresAt > now else {
                 await recordAudit(taskID: taskID, category: "policy", action: operation, decision: "denied_approval_mismatch", detail: "Approval invalid, expired, or params mutated")
                 return .deny(risk: validated.risk, code: "approval_mismatch_or_expired", reason: "用户确认记录无效、已过期，或操作参数已发生变化，原授权已自动失效。")
             }
@@ -247,12 +276,14 @@ public actor PolicyEngine {
         }
 
         // 8. P1 Low-risk reversible write: check bounded PreAuthorizationRule (Spec §17.3, §17.6)
+        // NOTE: P2 sensitive writes NEVER qualify for pre-authorization!
         if validated.risk == .p1Reversible {
             if let rule = await findValidPreAuthorization(
                 operation: operation,
                 targetResource: validated.targetResource,
                 params: validated.params,
-                requireAllowWhileLocked: deviceLocked
+                requireAllowWhileLocked: deviceLocked,
+                now: now
             ) {
                 let permit = mintPermit(
                     taskID: taskID,
@@ -267,7 +298,7 @@ public actor PolicyEngine {
             }
         }
 
-        // 9. Un-preauthorized P1 or any P2 write requires explicit per-action confirmation (Spec §17.3, §17.4)
+        // 9. Un-preauthorized P1 or ANY P2 write requires explicit per-action confirmation (Spec §17.3, §17.4)
         await recordAudit(taskID: taskID, category: "policy", action: operation, decision: "require_approval", detail: validated.targetResource)
         return .requireApproval(
             risk: validated.risk,
@@ -440,11 +471,51 @@ public actor PolicyEngine {
             }
             return .success((rawParams, operation, .p0ReadOnly, "查询天气", "使用经纬度查询天气信息"))
 
-        case "alarms.list":
+        case "alarms.list", "calendar.list", "reminders.lists":
             guard rawParams.isEmpty else {
-                return .failure(.init(risk: .p0ReadOnly, code: "unknown_parameters", reason: "alarms.list 不接受额外参数。"))
+                return .failure(.init(risk: .p0ReadOnly, code: "unknown_parameters", reason: "\(operation) 不接受额外参数。"))
             }
-            return .success(([:], "alarms.list", .p0ReadOnly, "查询闹钟列表", "只读读取闹钟列表"))
+            return .success(([:], operation, .p0ReadOnly, "读取 \(operation)", "只读查询 \(operation)"))
+
+        case "alarms.create":
+            let allowed: Set<String> = ["hour", "minute", "title"]
+            guard Set(rawParams.keys).isSubset(of: allowed),
+                  let hour = rawParams["hour"]?.intValue, (0...23).contains(hour),
+                  let minute = rawParams["minute"]?.intValue, (0...59).contains(minute) else {
+                return .failure(.init(risk: .p2Sensitive, code: "invalid_alarm_time", reason: "创建闹钟需要有效的 hour (0..23) 与 minute (0..59)。"))
+            }
+            let title = rawParams["title"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "闹钟"
+            guard !title.isEmpty, title.count <= 64 else {
+                return .failure(.init(risk: .p2Sensitive, code: "invalid_alarm_title", reason: "闹钟标题长度须为 1..64 字符。"))
+            }
+            let timeStr = String(format: "%02d:%02d", hour, minute)
+            return .success((
+                ["hour": .integer(Int64(hour)), "minute": .integer(Int64(minute)), "title": .string(title)],
+                "alarms.create",
+                .p2Sensitive,
+                "创建 \(timeStr) 闹钟「\(title)」",
+                "修改系统闹钟，新增 \(timeStr)「\(title)」并回读确认。"
+            ))
+
+        case "alarms.set_enabled":
+            guard Set(rawParams.keys) == ["alarm_id", "enabled"],
+                  let alarmID = rawParams["alarm_id"]?.stringValue, !alarmID.isEmpty,
+                  let enabled = rawParams["enabled"]?.boolValue else {
+                return .failure(.init(risk: .p2Sensitive, code: "invalid_alarm_params", reason: "alarms.set_enabled 需要明确的 alarm_id 和 enabled。"))
+            }
+            return .success((
+                ["alarm_id": .string(alarmID), "enabled": .bool(enabled)],
+                "alarm:\(alarmID)",
+                .p2Sensitive,
+                "\(enabled ? "开启" : "关闭")闹钟 \(alarmID)",
+                "修改指定闹钟开关并回读验证。"
+            ))
+
+        case "alarms.update", "alarms.delete":
+            guard let alarmID = rawParams["alarm_id"]?.stringValue, !alarmID.isEmpty else {
+                return .failure(.init(risk: .p2Sensitive, code: "missing_alarm_id", reason: "\(operation) 必须指定明确的 alarm_id。"))
+            }
+            return .success((rawParams, "alarm:\(alarmID)", .p2Sensitive, "\(operation) (\(alarmID))", "修改或删除指定闹钟 \(alarmID)"))
 
         case "calendar.events":
             let allowed: Set<String> = ["calendar_id", "start", "end", "limit", "offset"]
@@ -453,21 +524,90 @@ public actor PolicyEngine {
                   let end = rawParams["end"]?.stringValue, !end.isEmpty else {
                 return .failure(.init(risk: .p0ReadOnly, code: "invalid_calendar_params", reason: "calendar.events 需要明确的起止时间范围 start 与 end。"))
             }
-            return .success((rawParams, "calendar.events", .p0ReadOnly, "查询日历事件", "读取指定时间范围内的日历日程"))
+            let target = rawParams["calendar_id"]?.stringValue.map { "calendar:\($0)" } ?? "calendar.events"
+            return .success((rawParams, target, .p0ReadOnly, "查询日历事件", "读取指定时间范围内的日历日程"))
+
+        case "calendar.event_create":
+            let allowed: Set<String> = ["calendar_id", "title", "start", "end", "notes"]
+            guard Set(rawParams.keys).isSubset(of: allowed),
+                  let calID = rawParams["calendar_id"]?.stringValue, !calID.isEmpty,
+                  let title = rawParams["title"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty, title.count <= 128,
+                  let start = rawParams["start"]?.stringValue, !start.isEmpty,
+                  let end = rawParams["end"]?.stringValue, !end.isEmpty else {
+                return .failure(.init(risk: .p2Sensitive, code: "invalid_event_params", reason: "创建日程需要 calendar_id、title (1..128)、start 与 end。"))
+            }
+            if let notes = rawParams["notes"]?.stringValue, notes.count > 1024 {
+                return .failure(.init(risk: .p2Sensitive, code: "notes_too_long", reason: "日程备注不得超过 1024 字符。"))
+            }
+            return .success((rawParams, "calendar:\(calID)", .p2Sensitive, "创建日程「\(title)」", "在日历 \(calID) 中创建日程（\(start) ~ \(end)）并回读验证。"))
+
+        case "calendar.event_delete":
+            guard Set(rawParams.keys) == ["event_id"],
+                  let eventID = rawParams["event_id"]?.stringValue, !eventID.isEmpty else {
+                return .failure(.init(risk: .p2Sensitive, code: "missing_event_id", reason: "删除日程必须指定唯一 event_id。"))
+            }
+            return .success((rawParams, "event:\(eventID)", .p2Sensitive, "删除日程 \(eventID)", "从日历中永久删除指定日程并回读确认。"))
 
         case "reminders.list":
             let allowed: Set<String> = ["list_id"]
             guard Set(rawParams.keys).isSubset(of: allowed) else {
                 return .failure(.init(risk: .p0ReadOnly, code: "unknown_parameters", reason: "reminders.list 仅支持可选 list_id 参数。"))
             }
-            return .success((rawParams, "reminders.list", .p0ReadOnly, "查询提醒事项", "只读查询提醒事项列表"))
+            let target = rawParams["list_id"]?.stringValue.map { "reminder_list:\($0)" } ?? "reminders.list"
+            return .success((rawParams, target, .p0ReadOnly, "查询提醒事项", "只读查询提醒事项列表"))
+
+        case "reminders.create":
+            guard Set(rawParams.keys) == ["list_id", "title"],
+                  let listID = rawParams["list_id"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines), !listID.isEmpty,
+                  let title = rawParams["title"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty, title.count <= 128 else {
+                return .failure(.init(risk: .p2Sensitive, code: "invalid_reminder_create", reason: "创建提醒事项必须明确指定 list_id 与 title (1..128 字符)。"))
+            }
+            return .success((
+                ["list_id": .string(listID), "title": .string(title)],
+                "reminder_list:\(listID)",
+                .p2Sensitive,
+                "向清单 \(listID) 添加提醒「\(title)」",
+                "向指定提醒清单 \(listID) 写入新条目「\(title)」，并在写入后执行独立回读验证。"
+            ))
+
+        case "reminders.update":
+            guard Set(rawParams.keys) == ["reminder_id", "title"],
+                  let remID = rawParams["reminder_id"]?.stringValue, !remID.isEmpty,
+                  let title = rawParams["title"]?.stringValue, !title.isEmpty, title.count <= 128 else {
+                return .failure(.init(risk: .p2Sensitive, code: "invalid_reminder_update", reason: "更新提醒事项需要 reminder_id 与 title。"))
+            }
+            return .success((rawParams, "reminder:\(remID)", .p2Sensitive, "重命名提醒 \(remID)", "修改提醒标题并回读确认。"))
+
+        case "reminders.complete", "reminders.delete":
+            guard Set(rawParams.keys) == ["reminder_id"],
+                  let remID = rawParams["reminder_id"]?.stringValue, !remID.isEmpty else {
+                return .failure(.init(risk: .p2Sensitive, code: "missing_reminder_id", reason: "\(operation) 必须明确指定 reminder_id。"))
+            }
+            let verb = operation == "reminders.complete" ? "标记完成" : "删除"
+            return .success((rawParams, "reminder:\(remID)", .p2Sensitive, "\(verb)提醒 \(remID)", "对指定提醒事项 \(remID) 执行\(verb)并回读确认。"))
+
+        case "files.list", "files.read":
+            let allowed: Set<String> = operation == "files.list" ? ["path", "limit", "include_hidden"] : ["path", "max_bytes"]
+            guard Set(rawParams.keys).isSubset(of: allowed),
+                  let path = rawParams["path"]?.stringValue, path.hasPrefix("/"), !path.contains(".."), !path.contains("\0") else {
+                return .failure(.init(risk: .p3Forbidden, code: "invalid_file_path", reason: "文件路径非法或包含越界序列。"))
+            }
+            let resolvedTarget = URL(fileURLWithPath: path).standardizedFileURL.resolvingSymlinksInPath().path
+            let inAuthorizedRoot = authorizedFileRoots.contains { root in
+                let realRoot = URL(fileURLWithPath: root).standardizedFileURL.resolvingSymlinksInPath().path
+                return resolvedTarget == realRoot || resolvedTarget.hasPrefix(realRoot + "/")
+            }
+            guard inAuthorizedRoot else {
+                return .failure(.init(risk: .p3Forbidden, code: "unauthorized_file_path", reason: "路径 \(path) 不在用户已授权的文件目录白名单内（Spec §8.4, §27.3）。"))
+            }
+            return .success((rawParams, "file:\(resolvedTarget)", .p0ReadOnly, "读取授权目录文件", "在已授权目录范围内执行只读文件访问"))
 
         default:
             return .failure(.init(risk: .p3Forbidden, code: "unsupported_operation", reason: "不支持的操作：\(operation)"))
         }
     }
 
-    private func findValidPreAuthorization(
+    public func findValidPreAuthorization(
         operation: String,
         targetResource: String,
         params: [String: JSONValue],
@@ -486,10 +626,14 @@ public actor PolicyEngine {
             if requireAllowWhileLocked && !rule.allowWhileLocked {
                 continue
             }
-            // Check active hour window in rule's configured timezone (Spec §17.6)
+            // Check weekday & active hour window in rule's configured timezone (Spec §17.6)
             let tz = TimeZone(identifier: rule.timeZoneIdentifier) ?? TimeZone.current
             var calendar = Calendar(identifier: .gregorian)
             calendar.timeZone = tz
+            if let allowedWeekdays = rule.activeWeekdays, !allowedWeekdays.isEmpty {
+                let weekday = calendar.component(.weekday, from: now)
+                if !allowedWeekdays.contains(weekday) { continue }
+            }
             let hour = calendar.component(.hour, from: now)
             if rule.activeStartHour <= rule.activeEndHour {
                 if hour < rule.activeStartHour || hour >= rule.activeEndHour { continue }

@@ -1,4 +1,4 @@
-# Build, Test & RootHide Deployment Guide (Phase 0 & Phase 1)
+# Build, Test & RootHide Deployment Guide (Phase 0, Phase 1 & Phase 2)
 
 ## 1. Host Build & Automated Test Verification (Ubuntu 24.04 / macOS + Swift 6.0+)
 
@@ -11,24 +11,28 @@
 swift build
 ```
 
-### Run All 6 Automated Test Suites
+### Run All 6 Automated Swift Test Suites (53 Tests) & Packaging Tests (3 Tests)
 ```bash
-swift test --verbose
+swift test
+python3 -m unittest discover -s Tests/Fixtures -v
 ```
 Suites covered:
-1. `PersonalAgentUnitTests`: Crypto NIST/RFC4231 vectors, RootHide `.jbroot` discovery, path traversal/symlink escape blocking, 8-flag `CapabilityRegistry` granularity, Flash thinking-off + SSE reasoning filter, `ios-control-bridge.result.v1` exit-code & readback tolerance checks.
-2. `PersonalAgentIntegrationTests`: All 16 Spec §6.5 IPC methods over live authenticated Unix Domain Sockets + SQLite WAL/FTS5 + live local TCP HTTP SSE streaming server.
-3. `PersonalAgentSecurityTests`: P3 forbidden tools, read-only network writes, out-of-range params, HMAC permit tampering/replay/expiry/generation-rotation, lock screen write block, pre-auth revocation, provider consent & switch check, embedded secret local pre-flight block, unauthenticated IPC rejection.
-4. `PersonalAgentSemanticsTests`: Spec §9.3 mandatory cases + **540+ Chinese adversarial safety utterances** across all 12 categories asserting **0 unauthorized side effects**.
-5. `PersonalAgentRecoveryTests`: **1,000 duplicate `SubmitMessage` submissions** (0 duplicate writes/replies, 1 model call), **1,000 duplicate Inbox events**, late reply after cancel protection, crash/restart `Running -> Unknown` recovery, RootHide bootstrap change detection.
-6. `PersonalAgentDeviceFixtureTests`: All 3 Spec §26 Phase 1 core demo scenarios with isolated fixture `iosctl` (strictly tagged `FIXTURE_TESTED`/`HOST_TESTED`), readback drift downgrade, timeout `Unknown`, and host latency baseline.
+1. `PersonalAgentUnitTests` (31 tests): Crypto NIST/RFC4231 vectors, RootHide `.jbroot` discovery, path traversal/symlink escape blocking, 8-flag `CapabilityRegistry` granularity, Flash thinking-off + SSE reasoning filter, `ios-control-bridge.result.v1` exit-code & readback tolerance checks, `POSIXSubprocessRunner` (`posix_spawn` zero-shell/env-sanitization/truncation/timeout), `ObjectReferenceStore`, `ConversationSummarizer` (with `deleteMemory` summary invalidation), and **21 BridgeChat CommonMark/GFM `MarkdownDocument` tests**.
+2. `PersonalAgentIntegrationTests` (6 tests): All 16 Spec §6.5 IPC methods over live authenticated Unix Domain Sockets + SQLite WAL/FTS5, live local TCP HTTP SSE streaming server, **real multi-process `agentd -> agent-execd` IPC**, and **canonical Phase 2 L2 multi-step workflow acceptance tests** (parallel reads, Spec §10.3 local privacy fallback, P2 approval pause & readback, weather partial failure, rejection preserving verified reads).
+3. `PersonalAgentSecurityTests` (7 tests): P3 forbidden tools, read-only network writes, out-of-range params, HMAC permit tampering/replay/expiry/generation-rotation, lock screen write block, pre-auth revocation, P2 sensitive write approval-only & pre-auth rejection, authorized-root `files.list`/`files.read` traversal & symlink-escape defense-in-depth, provider consent & switch check, embedded secret local pre-flight block, unauthenticated IPC rejection.
+4. `PersonalAgentSemanticsTests` (2 tests): Spec §9.3 mandatory cases + **540+ Chinese adversarial safety utterances** across all 12 categories asserting **0 unauthorized side effects**.
+5. `PersonalAgentRecoveryTests` (5 tests): **1,000 duplicate `SubmitMessage` submissions** (0 duplicate writes/replies, 1 model call), **1,000 duplicate Inbox events**, late reply after cancel protection, crash/restart `Running -> Unknown` recovery, RootHide bootstrap change detection, **Spec §15.2 `UnknownReconciler` (all 3 outcomes, 0 blind retries)**, and **Spec §17.6 weekday 22:00 volume <= 25% `PreAuthorizationRuleRunner`** (including user-override restore protection & restart-safe daily cap).
+6. `PersonalAgentDeviceFixtureTests` (2 tests): All 3 Spec §26 Phase 1 core demo scenarios with isolated fixture `iosctl` (strictly tagged `FIXTURE_TESTED`/`HOST_TESTED`), readback drift downgrade, timeout `Unknown`, and host latency baseline.
 
-### Run Local Daemon Smoke & Phase 0 Probe
+### Run Local Daemon Smoke, Multi-Process Broker & Phase 0 Probe
 ```bash
 STATE_DIR=$(mktemp -d)
 .build/debug/agentd --state-dir "$STATE_DIR" --smoke
 .build/debug/agent-execd --state-dir "$STATE_DIR" --smoke
 .build/debug/agentd --state-dir "$STATE_DIR" --probe
+# Cross-process broker mode:
+# .build/debug/agent-execd --state-dir "$STATE_DIR" --generation-id gen_shared &
+# .build/debug/agentd --state-dir "$STATE_DIR" --generation-id gen_shared --execd-socket "$STATE_DIR/run/agent-execd.sock"
 ```
 
 ### Run Reproducible Host Latency Benchmark

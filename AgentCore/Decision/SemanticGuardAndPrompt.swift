@@ -140,7 +140,8 @@ public struct SemanticSafetyGuard: Sendable {
         }
 
         // 8. Missing parameters or unresolved ambiguous reference ("刚才那个", "那个东西", missing_parameters non-empty)
-        if let proposal = decision.actionProposal {
+        let allProposals: [ActionProposal] = (decision.actionProposal.map { [$0] } ?? []) + decision.workflowProposals
+        for proposal in allProposals {
             if !proposal.missingParameters.isEmpty {
                 let missing = proposal.missingParameters.joined(separator: "、")
                 return GuardOutcome(
@@ -198,7 +199,8 @@ public struct SemanticSafetyGuard: Sendable {
         }
         for step in decision.workflowProposals {
             if mutatingOps.contains(step.targetCapability) || step.targetCapability.hasSuffix(".set")
-                || step.targetCapability.contains("delete") {
+                || step.targetCapability.contains("delete") || step.targetCapability.contains("create")
+                || step.targetCapability.contains("update") || step.targetCapability.contains("install") {
                 return true
             }
         }

@@ -42,11 +42,12 @@ public enum TaskState: String, Codable, Sendable, CaseIterable {
             return true
         case (.needClarification, .planning), (.needClarification, .cancelled):
             return true
-        case (.awaitingApproval, .queued), (.awaitingApproval, .cancelled):
+        case (.awaitingApproval, .queued), (.awaitingApproval, .partial), (.awaitingApproval, .cancelled):
             return true
         case (.queued, .running), (.queued, .cancelling), (.queued, .cancelled), (.queued, .failed):
             return true
-        case (.running, .waitingExternal),
+        case (.running, .awaitingApproval),
+             (.running, .waitingExternal),
              (.running, .waitingDevice),
              (.running, .verifying),
              (.running, .unknown),

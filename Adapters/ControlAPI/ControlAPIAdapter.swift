@@ -325,76 +325,12 @@ public struct ControlAPIAdapter: Sendable {
     }
 
     private func runProcess(executable: String, arguments: [String], timeout: TimeInterval) async throws -> (exitCode: Int32, stdout: Data, stderr: Data, timedOut: Bool) {
-        #if os(iOS)
-        throw ControlAPIError.processLaunchFailed("Subprocess Foundation.Process is unavailable on iOS; use posix_spawn helper in iOS build")
-        #else
-        return try await withCheckedThrowingContinuation { continuation in
-            let process = Process()
-            process.executableURL = URL(fileURLWithPath: executable)
-            process.arguments = arguments
-
-            let outPipe = Pipe()
-            let errPipe = Pipe()
-            process.standardOutput = outPipe
-            process.standardError = errPipe
-
-            final class State: @unchecked Sendable {
-                let lock = NSLock()
-                var finished = false
-                var timedOut = false
-                var timer: DispatchSourceTimer?
-
-                func markTimedOutIfActive() -> Bool {
-                    lock.lock()
-                    defer { lock.unlock() }
-                    guard !finished else { return false }
-                    timedOut = true
-                    return true
-                }
-
-                func finish() -> Bool {
-                    lock.lock()
-                    defer { lock.unlock() }
-                    let wasTimeout = timedOut
-                    finished = true
-                    timer?.cancel()
-                    timer = nil
-                    return wasTimeout
-                }
-
-                func cancelTimer() {
-                    lock.lock()
-                    defer { lock.unlock() }
-                    timer?.cancel()
-                    timer = nil
-                }
-            }
-            let state = State()
-
-            let timer = DispatchSource.makeTimerSource(queue: DispatchQueue.global())
-            timer.schedule(deadline: .now() + timeout)
-            timer.setEventHandler {
-                if state.markTimedOutIfActive() {
-                    process.terminate()
-                }
-            }
-            state.timer = timer
-            timer.resume()
-
-            process.terminationHandler = { proc in
-                let wasTimeout = state.finish()
-                let outData = outPipe.fileHandleForReading.readDataToEndOfFile()
-                let errData = errPipe.fileHandleForReading.readDataToEndOfFile()
-                continuation.resume(returning: (proc.terminationStatus, outData, errData, wasTimeout))
-            }
-
-            do {
-                try process.run()
-            } catch {
-                state.cancelTimer()
-                continuation.resume(throwing: error)
-            }
-        }
-        #endif
+        let res = try await POSIXSubprocessRunner.run(
+            executable: executable,
+            arguments: arguments,
+            timeoutSeconds: timeout,
+            maxOutputBytes: Self.maxOutputBytes
+        )
+        return (res.exitCode, res.stdout, res.stderr, res.timedOut)
     }
 }

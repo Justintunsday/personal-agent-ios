@@ -1,6 +1,9 @@
 #if canImport(SwiftUI) && canImport(UIKit)
 import SwiftUI
 import UIKit
+#if canImport(PersonalAgentMarkdown)
+import PersonalAgentMarkdown
+#endif
 
 /// Native SwiftUI Markdown renderer adapted from BridgeChat v0.5.0 (`codex/bridgechat-markdown`).
 struct MarkdownMessage: View, Equatable {

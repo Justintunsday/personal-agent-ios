@@ -89,6 +89,7 @@ public struct PreAuthorizationRule: Codable, Sendable, Equatable, Identifiable {
     public let maxNumericValue: Double?
     public let allowedBoolValues: [Bool]?
     public let triggerCondition: String
+    public let activeWeekdays: [Int]? // Gregorian weekdays: 1=Sun .. 7=Sat (e.g. [2,3,4,5,6] for Mon-Fri)
     public let activeStartHour: Int
     public let activeEndHour: Int
     public let timeZoneIdentifier: String
@@ -109,6 +110,7 @@ public struct PreAuthorizationRule: Codable, Sendable, Equatable, Identifiable {
         maxNumericValue: Double? = nil,
         allowedBoolValues: [Bool]? = nil,
         triggerCondition: String = "explicit_user_request",
+        activeWeekdays: [Int]? = nil,
         activeStartHour: Int = 0,
         activeEndHour: Int = 24,
         timeZoneIdentifier: String = TimeZone.current.identifier,
@@ -128,6 +130,7 @@ public struct PreAuthorizationRule: Codable, Sendable, Equatable, Identifiable {
         self.maxNumericValue = maxNumericValue
         self.allowedBoolValues = allowedBoolValues
         self.triggerCondition = triggerCondition
+        self.activeWeekdays = activeWeekdays
         self.activeStartHour = activeStartHour
         self.activeEndHour = activeEndHour
         self.timeZoneIdentifier = timeZoneIdentifier
@@ -137,6 +140,36 @@ public struct PreAuthorizationRule: Codable, Sendable, Equatable, Identifiable {
         self.failurePolicy = failurePolicy
         self.revoked = revoked
         self.createdAt = createdAt
+    }
+}
+
+/// Snapshot recorded when a bounded P1 pre-authorization rule executes so optional restoration
+/// can verify the user has not manually overridden the setting since execution (Spec §17.6).
+public struct PreAuthorizationExecutionSnapshot: Codable, Sendable, Equatable, Identifiable {
+    public let id: String
+    public let ruleID: String
+    public let settingName: String
+    public let originalValue: Double
+    public let appliedValue: Double
+    public let executedAt: Date
+    public var restored: Bool
+
+    public init(
+        id: String = UUID().uuidString,
+        ruleID: String,
+        settingName: String,
+        originalValue: Double,
+        appliedValue: Double,
+        executedAt: Date = Date(),
+        restored: Bool = false
+    ) {
+        self.id = id
+        self.ruleID = ruleID
+        self.settingName = settingName
+        self.originalValue = originalValue
+        self.appliedValue = appliedValue
+        self.executedAt = executedAt
+        self.restored = restored
     }
 }
 
@@ -189,9 +222,10 @@ public struct SingleUsePermit: Codable, Sendable, Equatable, Identifiable {
     }
 
     /// Canonical string covered by HMAC signature to prevent parameter tampering or replay.
+    /// Uses whole-second epoch timestamps so standard ISO-8601 JSON serialization across processes is lossless.
     public var signingPayload: String {
-        let issuedMs = Int64((issuedAt.timeIntervalSince1970 * 1000.0).rounded())
-        let expiresMs = Int64((expiresAt.timeIntervalSince1970 * 1000.0).rounded())
+        let issuedSec = Int64(issuedAt.timeIntervalSince1970.rounded(.towardZero))
+        let expiresSec = Int64(expiresAt.timeIntervalSince1970.rounded(.towardZero))
         return [
             id,
             taskID,
@@ -200,8 +234,8 @@ public struct SingleUsePermit: Codable, Sendable, Equatable, Identifiable {
             operation,
             normalizedParamsJSON,
             targetResource,
-            String(issuedMs),
-            String(expiresMs),
+            String(issuedSec),
+            String(expiresSec),
             String(maxUses),
             authorizationSourceID,
             authorizationKind

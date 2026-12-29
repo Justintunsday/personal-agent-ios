@@ -106,8 +106,15 @@ public actor SQLiteStore {
         """)
 
         let currentVersion = try querySingleInt(db: db, sql: "SELECT COALESCE(MAX(version), 0) FROM schema_migrations;")
-        if currentVersion >= 1 { return }
+        if currentVersion < 1 {
+            try runMigrationV1(db: db)
+        }
+        if currentVersion < 2 {
+            try runMigrationV2(db: db)
+        }
+    }
 
+    private static func runMigrationV1(db: OpaquePointer) throws {
         do {
             try execRaw(db: db, sql: "BEGIN IMMEDIATE;")
             try execRaw(db: db, sql: """
@@ -325,6 +332,38 @@ public actor SQLiteStore {
                 );
 
                 INSERT INTO schema_migrations(version, applied_at) VALUES (1, '\(Self.isoString(Date()))');
+            """)
+            try execRaw(db: db, sql: "COMMIT;")
+        } catch {
+            try? execRaw(db: db, sql: "ROLLBACK;")
+            throw StorageError.migrationFailed(String(describing: error))
+        }
+    }
+
+    private static func runMigrationV2(db: OpaquePointer) throws {
+        do {
+            try execRaw(db: db, sql: "BEGIN IMMEDIATE;")
+            try execRaw(db: db, sql: """
+                CREATE TABLE IF NOT EXISTS preauth_snapshots (
+                    rule_id TEXT PRIMARY KEY,
+                    payload_json TEXT NOT NULL,
+                    day_key TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+
+                CREATE TABLE IF NOT EXISTS conversation_object_refs (
+                    id TEXT PRIMARY KEY,
+                    conversation_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+                    kind TEXT NOT NULL,
+                    object_id TEXT NOT NULL,
+                    label TEXT NOT NULL,
+                    source_operation TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    UNIQUE(conversation_id, kind, object_id)
+                );
+                CREATE INDEX IF NOT EXISTS idx_objrefs_conv_updated ON conversation_object_refs(conversation_id, updated_at DESC);
+
+                INSERT INTO schema_migrations(version, applied_at) VALUES (2, '\(Self.isoString(Date()))');
             """)
             try execRaw(db: db, sql: "COMMIT;")
         } catch {
@@ -606,6 +645,145 @@ public actor SQLiteStore {
                 message: colText(stmt, 4),
                 createdAt: Self.parseISO(colText(stmt, 5))
             )
+        }
+    }
+
+    public func upsertTaskStep(_ step: TaskStepRecord) throws {
+        let depsJSON = try encodeJSON(step.dependsOnStepIDs)
+        try runStatement("""
+            INSERT INTO task_steps (id, task_id, step_index, operation, status, depends_on_json, detail, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(id) DO UPDATE SET
+                status = excluded.status,
+                detail = excluded.detail,
+                updated_at = excluded.updated_at;
+        """) { stmt in
+            bindText(stmt, 1, step.id)
+            bindText(stmt, 2, step.taskID)
+            sqlite3_bind_int(stmt, 3, Int32(step.stepIndex))
+            bindText(stmt, 4, step.operation)
+            bindText(stmt, 5, step.status.rawValue)
+            bindText(stmt, 6, depsJSON)
+            bindOptionalText(stmt, 7, step.detail)
+            bindText(stmt, 8, Self.isoString(step.createdAt))
+            bindText(stmt, 9, Self.isoString(step.updatedAt))
+        }
+    }
+
+    public func listTaskSteps(taskID: String) throws -> [TaskStepRecord] {
+        try queryRows("""
+            SELECT id, task_id, step_index, operation, status, depends_on_json, detail, created_at, updated_at
+            FROM task_steps WHERE task_id = ? ORDER BY step_index ASC;
+        """, bind: { bindText($0, 1, taskID) }) { stmt in
+            let deps = (try? decodeJSON([String].self, from: colText(stmt, 5))) ?? []
+            return TaskStepRecord(
+                id: colText(stmt, 0),
+                taskID: colText(stmt, 1),
+                stepIndex: Int(sqlite3_column_int(stmt, 2)),
+                operation: colText(stmt, 3),
+                status: TaskState(rawValue: colText(stmt, 4)) ?? .unknown,
+                dependsOnStepIDs: deps,
+                detail: colOptionalText(stmt, 6),
+                createdAt: Self.parseISO(colText(stmt, 7)),
+                updatedAt: Self.parseISO(colText(stmt, 8))
+            )
+        }
+    }
+
+    public func listToolCalls(taskID: String) throws -> [ToolCallRecord] {
+        try queryRows("""
+            SELECT id, task_id, request_id, operation, normalized_params_json, permit_id, backend, status, created_at, completed_at
+            FROM tool_calls WHERE task_id = ? ORDER BY created_at ASC;
+        """, bind: { bindText($0, 1, taskID) }) { stmt in
+            ToolCallRecord(
+                id: colText(stmt, 0),
+                taskID: colText(stmt, 1),
+                requestID: colText(stmt, 2),
+                operation: colText(stmt, 3),
+                normalizedParamsJSON: colText(stmt, 4),
+                permitID: colOptionalText(stmt, 5),
+                backend: CapabilityBackend(rawValue: colText(stmt, 6)) ?? .controlAPI,
+                status: ControlAPIStatus(rawValue: colText(stmt, 7)) ?? .partial,
+                createdAt: Self.parseISO(colText(stmt, 8)),
+                completedAt: colOptionalText(stmt, 9).map(Self.parseISO)
+            )
+        }
+    }
+
+    public func savePreAuthSnapshot(_ snapshot: PreAuthorizationExecutionSnapshot, dayKey: String) throws {
+        let json = try encodeJSON(snapshot)
+        try runStatement("""
+            INSERT INTO preauth_snapshots (rule_id, payload_json, day_key, updated_at)
+            VALUES (?, ?, ?, ?)
+            ON CONFLICT(rule_id) DO UPDATE SET
+                payload_json = excluded.payload_json,
+                day_key = excluded.day_key,
+                updated_at = excluded.updated_at;
+        """) { stmt in
+            bindText(stmt, 1, snapshot.ruleID)
+            bindText(stmt, 2, json)
+            bindText(stmt, 3, dayKey)
+            bindText(stmt, 4, Self.isoString(Date()))
+        }
+    }
+
+    public func getPreAuthSnapshot(ruleID: String) throws -> (snapshot: PreAuthorizationExecutionSnapshot, dayKey: String)? {
+        let rows: [(snapshot: PreAuthorizationExecutionSnapshot, dayKey: String)] = try queryRows(
+            "SELECT payload_json, day_key FROM preauth_snapshots WHERE rule_id = ?;",
+            bind: { bindText($0, 1, ruleID) },
+            map: { stmt in
+                let snap = try decodeJSON(PreAuthorizationExecutionSnapshot.self, from: colText(stmt, 0))
+                return (snapshot: snap, dayKey: colText(stmt, 1))
+            }
+        )
+        return rows.first
+    }
+
+    public func upsertObjectReference(_ ref: ConversationObjectReference) throws {
+        try runStatement("""
+            INSERT INTO conversation_object_refs (id, conversation_id, kind, object_id, label, source_operation, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(conversation_id, kind, object_id) DO UPDATE SET
+                label = excluded.label,
+                source_operation = excluded.source_operation,
+                updated_at = excluded.updated_at;
+        """) { stmt in
+            bindText(stmt, 1, ref.id)
+            bindText(stmt, 2, ref.conversationID)
+            bindText(stmt, 3, ref.kind)
+            bindText(stmt, 4, ref.objectID)
+            bindText(stmt, 5, ref.label)
+            bindText(stmt, 6, ref.sourceOperation)
+            bindText(stmt, 7, Self.isoString(ref.updatedAt))
+        }
+    }
+
+    public func listObjectReferences(conversationID: String, limit: Int = 20) throws -> [ConversationObjectReference] {
+        try queryRows("""
+            SELECT id, conversation_id, kind, object_id, label, source_operation, updated_at
+            FROM conversation_object_refs
+            WHERE conversation_id = ?
+            ORDER BY updated_at DESC
+            LIMIT ?;
+        """, bind: { stmt in
+            bindText(stmt, 1, conversationID)
+            sqlite3_bind_int(stmt, 2, Int32(limit))
+        }) { stmt in
+            ConversationObjectReference(
+                id: colText(stmt, 0),
+                conversationID: colText(stmt, 1),
+                kind: colText(stmt, 2),
+                objectID: colText(stmt, 3),
+                label: colText(stmt, 4),
+                sourceOperation: colText(stmt, 5),
+                updatedAt: Self.parseISO(colText(stmt, 6))
+            )
+        }
+    }
+
+    public func clearObjectReferences(conversationID: String) throws {
+        try runStatement("DELETE FROM conversation_object_refs WHERE conversation_id = ?;") {
+            bindText($0, 1, conversationID)
         }
     }
 

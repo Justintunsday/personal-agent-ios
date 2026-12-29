@@ -200,18 +200,293 @@ public struct AppleFrameworksAdapter: Sendable {
         #endif
     }
 
-    /// iOS 26 AlarmKit assistant-owned alarm query boundary (Spec §8.2: kept strictly separate from system Clock alarms).
-    public func queryAssistantAlarms(requestID: String, toolCallID: String) -> ExecutionReceipt {
+    /// EventKit calendar list query (Spec §8.2, Phase 2).
+    public func listCalendars(requestID: String, toolCallID: String) -> ExecutionReceipt {
+        #if canImport(EventKit) && (os(iOS) || os(macOS))
+        let status = EKEventStore.authorizationStatus(for: .event)
+        let isAuthorized: Bool
+        if #available(iOS 17.0, macOS 14.0, *) {
+            isAuthorized = (status == .fullAccess || status == .authorized)
+        } else {
+            isAuthorized = (status == .authorized)
+        }
+        guard isAuthorized else {
+            return unavailableAppleReceipt(operation: "calendar.list", source: "EventKit", reason: "eventkit_calendar_not_authorized_in_current_context", requestID: requestID, toolCallID: toolCallID)
+        }
+        let store = EKEventStore()
+        let calendars = store.calendars(for: .event).map { cal in
+            JSONValue.object([
+                "calendar_id": .string(cal.calendarIdentifier),
+                "title": .string(cal.title),
+                "allows_modifications": .bool(cal.allowsContentModifications)
+            ])
+        }
         return ExecutionReceipt(
             toolCallID: toolCallID,
             requestID: requestID,
-            operation: "alarms.list",
+            operation: "calendar.list",
             backend: .applePublicFramework,
-            status: .unavailable,
+            status: .verified,
             verificationStatus: .implemented,
-            completeForScope: false,
+            completeForScope: true,
+            source: "EventKit",
+            payload: ["count": .integer(Int64(calendars.count)), "calendars": .array(calendars)],
+            executionLocality: .localDevice
+        )
+        #else
+        return unavailableAppleReceipt(operation: "calendar.list", source: "EventKit", reason: "eventkit_unavailable_on_current_platform", requestID: requestID, toolCallID: toolCallID)
+        #endif
+    }
+
+    /// EventKit Calendar write operations (P2 sensitive, Spec §8.2, Phase 2).
+    public func mutateCalendar(operation: String, parameters: [String: JSONValue], requestID: String, toolCallID: String) -> ExecutionReceipt {
+        #if canImport(EventKit) && (os(iOS) || os(macOS))
+        let status = EKEventStore.authorizationStatus(for: .event)
+        let isAuthorized: Bool
+        if #available(iOS 17.0, macOS 14.0, *) {
+            isAuthorized = (status == .fullAccess || status == .writeOnly || status == .authorized)
+        } else {
+            isAuthorized = (status == .authorized)
+        }
+        guard isAuthorized else {
+            return unavailableAppleReceipt(operation: operation, source: "EventKit", reason: "eventkit_calendar_write_not_authorized", requestID: requestID, toolCallID: toolCallID)
+        }
+        let store = EKEventStore()
+        if operation == "calendar.event_create" {
+            guard let calID = parameters["calendar_id"]?.stringValue,
+                  let calendar = store.calendar(withIdentifier: calID),
+                  let title = parameters["title"]?.stringValue,
+                  let startStr = parameters["start"]?.stringValue,
+                  let endStr = parameters["end"]?.stringValue else {
+                return unavailableAppleReceipt(operation: operation, source: "EventKit", reason: "calendar_not_found_or_invalid_params", requestID: requestID, toolCallID: toolCallID)
+            }
+            let fmt = ISO8601DateFormatter()
+            guard let start = fmt.date(from: startStr), let end = fmt.date(from: endStr) else {
+                return unavailableAppleReceipt(operation: operation, source: "EventKit", reason: "invalid_iso8601_event_dates", requestID: requestID, toolCallID: toolCallID)
+            }
+            let event = EKEvent(eventStore: store)
+            event.calendar = calendar
+            event.title = title
+            event.startDate = start
+            event.endDate = end
+            event.notes = parameters["notes"]?.stringValue
+            do {
+                try store.save(event, span: .thisEvent, commit: true)
+                let readback = store.event(withIdentifier: event.eventIdentifier ?? "")
+                return ExecutionReceipt(
+                    toolCallID: toolCallID,
+                    requestID: requestID,
+                    operation: operation,
+                    backend: .applePublicFramework,
+                    status: readback != nil ? .verified : .partial,
+                    verificationStatus: .implemented,
+                    completeForScope: readback != nil,
+                    source: "EventKit",
+                    readbackValue: readback.map { .string($0.eventIdentifier ?? "") },
+                    payload: [
+                        "event_id": .string(event.eventIdentifier ?? ""),
+                        "calendar_id": .string(calID),
+                        "title": .string(title)
+                    ],
+                    executionLocality: .localDevice
+                )
+            } catch {
+                return unavailableAppleReceipt(operation: operation, source: "EventKit", reason: "eventkit_save_failed: \(error.localizedDescription)", requestID: requestID, toolCallID: toolCallID)
+            }
+        } else if operation == "calendar.event_delete" {
+            guard let eventID = parameters["event_id"]?.stringValue,
+                  let event = store.event(withIdentifier: eventID) else {
+                return unavailableAppleReceipt(operation: operation, source: "EventKit", reason: "event_not_found", requestID: requestID, toolCallID: toolCallID)
+            }
+            do {
+                try store.remove(event, span: .thisEvent, commit: true)
+                let stillExists = store.event(withIdentifier: eventID) != nil
+                return ExecutionReceipt(
+                    toolCallID: toolCallID,
+                    requestID: requestID,
+                    operation: operation,
+                    backend: .applePublicFramework,
+                    status: !stillExists ? .verified : .partial,
+                    verificationStatus: .implemented,
+                    completeForScope: !stillExists,
+                    source: "EventKit",
+                    readbackValue: .bool(!stillExists),
+                    payload: ["event_id": .string(eventID), "deleted": .bool(!stillExists)],
+                    executionLocality: .localDevice
+                )
+            } catch {
+                return unavailableAppleReceipt(operation: operation, source: "EventKit", reason: "eventkit_remove_failed: \(error.localizedDescription)", requestID: requestID, toolCallID: toolCallID)
+            }
+        }
+        return unavailableAppleReceipt(operation: operation, source: "EventKit", reason: "unsupported_calendar_mutation", requestID: requestID, toolCallID: toolCallID)
+        #else
+        return unavailableAppleReceipt(operation: operation, source: "EventKit", reason: "eventkit_unavailable_on_current_platform", requestID: requestID, toolCallID: toolCallID)
+        #endif
+    }
+
+    /// EventKit Reminders mutations (P2 sensitive, Spec §8.2, Phase 2).
+    public func mutateReminder(operation: String, parameters: [String: JSONValue], requestID: String, toolCallID: String) -> ExecutionReceipt {
+        #if canImport(EventKit) && (os(iOS) || os(macOS))
+        let status = EKEventStore.authorizationStatus(for: .reminder)
+        let isAuthorized: Bool
+        if #available(iOS 17.0, macOS 14.0, *) {
+            isAuthorized = (status == .fullAccess || status == .authorized)
+        } else {
+            isAuthorized = (status == .authorized)
+        }
+        guard isAuthorized else {
+            return unavailableAppleReceipt(operation: operation, source: "EventKit", reason: "eventkit_reminders_not_authorized", requestID: requestID, toolCallID: toolCallID)
+        }
+        let store = EKEventStore()
+        switch operation {
+        case "reminders.create":
+            guard let listID = parameters["list_id"]?.stringValue,
+                  let list = store.calendar(withIdentifier: listID),
+                  let title = parameters["title"]?.stringValue else {
+                return unavailableAppleReceipt(operation: operation, source: "EventKit", reason: "reminder_list_not_found", requestID: requestID, toolCallID: toolCallID)
+            }
+            let reminder = EKReminder(eventStore: store)
+            reminder.calendar = list
+            reminder.title = title
+            do {
+                try store.save(reminder, commit: true)
+                let remID = reminder.calendarItemIdentifier
+                let readback = store.calendarItem(withIdentifier: remID) as? EKReminder
+                return ExecutionReceipt(
+                    toolCallID: toolCallID,
+                    requestID: requestID,
+                    operation: operation,
+                    backend: .applePublicFramework,
+                    status: readback != nil ? .verified : .partial,
+                    verificationStatus: .implemented,
+                    completeForScope: readback != nil,
+                    source: "EventKit",
+                    readbackValue: .string(remID),
+                    payload: ["reminder_id": .string(remID), "list_id": .string(listID), "title": .string(title)],
+                    executionLocality: .localDevice
+                )
+            } catch {
+                return unavailableAppleReceipt(operation: operation, source: "EventKit", reason: "eventkit_reminder_save_failed: \(error.localizedDescription)", requestID: requestID, toolCallID: toolCallID)
+            }
+        case "reminders.update":
+            guard let remID = parameters["reminder_id"]?.stringValue,
+                  let title = parameters["title"]?.stringValue,
+                  let reminder = store.calendarItem(withIdentifier: remID) as? EKReminder else {
+                return unavailableAppleReceipt(operation: operation, source: "EventKit", reason: "reminder_not_found", requestID: requestID, toolCallID: toolCallID)
+            }
+            let oldTitle = reminder.title ?? ""
+            reminder.title = title
+            do {
+                try store.save(reminder, commit: true)
+                let readback = (store.calendarItem(withIdentifier: remID) as? EKReminder)?.title
+                return ExecutionReceipt(
+                    toolCallID: toolCallID,
+                    requestID: requestID,
+                    operation: operation,
+                    backend: .applePublicFramework,
+                    status: readback == title ? .verified : .partial,
+                    verificationStatus: .implemented,
+                    completeForScope: readback == title,
+                    source: "EventKit",
+                    beforeValue: .string(oldTitle),
+                    requestedValue: .string(title),
+                    readbackValue: readback.map { .string($0) },
+                    payload: ["reminder_id": .string(remID), "title": .string(title)],
+                    executionLocality: .localDevice
+                )
+            } catch {
+                return unavailableAppleReceipt(operation: operation, source: "EventKit", reason: "eventkit_reminder_update_failed: \(error.localizedDescription)", requestID: requestID, toolCallID: toolCallID)
+            }
+        case "reminders.complete":
+            guard let remID = parameters["reminder_id"]?.stringValue,
+                  let reminder = store.calendarItem(withIdentifier: remID) as? EKReminder else {
+                return unavailableAppleReceipt(operation: operation, source: "EventKit", reason: "reminder_not_found", requestID: requestID, toolCallID: toolCallID)
+            }
+            reminder.isCompleted = true
+            do {
+                try store.save(reminder, commit: true)
+                let completed = (store.calendarItem(withIdentifier: remID) as? EKReminder)?.isCompleted ?? false
+                return ExecutionReceipt(
+                    toolCallID: toolCallID,
+                    requestID: requestID,
+                    operation: operation,
+                    backend: .applePublicFramework,
+                    status: completed ? .verified : .partial,
+                    verificationStatus: .implemented,
+                    completeForScope: completed,
+                    source: "EventKit",
+                    readbackValue: .bool(completed),
+                    payload: ["reminder_id": .string(remID), "completed": .bool(completed)],
+                    executionLocality: .localDevice
+                )
+            } catch {
+                return unavailableAppleReceipt(operation: operation, source: "EventKit", reason: "eventkit_reminder_complete_failed: \(error.localizedDescription)", requestID: requestID, toolCallID: toolCallID)
+            }
+        case "reminders.delete":
+            guard let remID = parameters["reminder_id"]?.stringValue,
+                  let reminder = store.calendarItem(withIdentifier: remID) as? EKReminder else {
+                return unavailableAppleReceipt(operation: operation, source: "EventKit", reason: "reminder_not_found", requestID: requestID, toolCallID: toolCallID)
+            }
+            do {
+                try store.remove(reminder, commit: true)
+                let deleted = store.calendarItem(withIdentifier: remID) == nil
+                return ExecutionReceipt(
+                    toolCallID: toolCallID,
+                    requestID: requestID,
+                    operation: operation,
+                    backend: .applePublicFramework,
+                    status: deleted ? .verified : .partial,
+                    verificationStatus: .implemented,
+                    completeForScope: deleted,
+                    source: "EventKit",
+                    readbackValue: .bool(deleted),
+                    payload: ["reminder_id": .string(remID), "deleted": .bool(deleted)],
+                    executionLocality: .localDevice
+                )
+            } catch {
+                return unavailableAppleReceipt(operation: operation, source: "EventKit", reason: "eventkit_reminder_delete_failed: \(error.localizedDescription)", requestID: requestID, toolCallID: toolCallID)
+            }
+        default:
+            return unavailableAppleReceipt(operation: operation, source: "EventKit", reason: "unsupported_reminder_mutation", requestID: requestID, toolCallID: toolCallID)
+        }
+        #else
+        return unavailableAppleReceipt(operation: operation, source: "EventKit", reason: "eventkit_unavailable_on_current_platform", requestID: requestID, toolCallID: toolCallID)
+        #endif
+    }
+
+    /// iOS 26 AlarmKit assistant-owned alarm query boundary (Spec §8.2: kept strictly separate from system Clock alarms).
+    public func queryAssistantAlarms(requestID: String, toolCallID: String) -> ExecutionReceipt {
+        unavailableAppleReceipt(
+            operation: "alarms.list",
             source: "AlarmKit",
             reason: "alarmkit_requires_ios26_app_context_and_vphone_verification",
+            requestID: requestID,
+            toolCallID: toolCallID
+        )
+    }
+
+    /// iOS 26 AlarmKit assistant-owned alarm mutation boundary (Spec §8.2: separate from system Clock).
+    public func mutateAssistantAlarm(operation: String, requestID: String, toolCallID: String) -> ExecutionReceipt {
+        unavailableAppleReceipt(
+            operation: operation,
+            source: "AlarmKit",
+            reason: "alarmkit_requires_ios26_app_context_and_vphone_verification",
+            requestID: requestID,
+            toolCallID: toolCallID
+        )
+    }
+
+    private func unavailableAppleReceipt(operation: String, source: String, reason: String, requestID: String, toolCallID: String) -> ExecutionReceipt {
+        ExecutionReceipt(
+            toolCallID: toolCallID,
+            requestID: requestID,
+            operation: operation,
+            backend: .applePublicFramework,
+            status: .unavailable,
+            verificationStatus: .unavailable,
+            completeForScope: false,
+            source: source,
+            reason: reason,
             executionLocality: .localDevice
         )
     }

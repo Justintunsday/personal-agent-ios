@@ -14,10 +14,15 @@ public actor AgentOrchestrator {
     public let scheduler: TaskScheduler
     public let replyCoordinator: ReplyCoordinator
     public let memoryService: MemoryService
-    public let brokerEngine: ExecutionBrokerEngine
+    public let brokerEngine: any ExecutionBrokerProtocol
     public let healthChecker: RuntimeHealthChecker
     public let contextBuilder: ContextBuilder
     public let semanticGuard: SemanticSafetyGuard
+    public let workflowEngine: WorkflowEngine
+    public let objectRefStore: ObjectReferenceStore
+    public let summarizer: ConversationSummarizer
+    public let unknownReconciler: UnknownReconciler
+    public let preAuthRunner: PreAuthorizationRuleRunner
 
     public let daemonGenerationID: String
     public let ipcTransportLabel: String
@@ -39,7 +44,7 @@ public actor AgentOrchestrator {
         scheduler: TaskScheduler,
         replyCoordinator: ReplyCoordinator,
         memoryService: MemoryService,
-        brokerEngine: ExecutionBrokerEngine,
+        brokerEngine: any ExecutionBrokerProtocol,
         healthChecker: RuntimeHealthChecker,
         daemonGenerationID: String,
         ipcTransportLabel: String = "protected_unix_domain_socket",
@@ -57,6 +62,31 @@ public actor AgentOrchestrator {
         self.healthChecker = healthChecker
         self.contextBuilder = ContextBuilder()
         self.semanticGuard = SemanticSafetyGuard()
+        self.workflowEngine = WorkflowEngine(
+            store: store,
+            scheduler: scheduler,
+            policyEngine: policyEngine,
+            capabilityRegistry: capabilityRegistry,
+            broker: brokerEngine,
+            replyCoordinator: replyCoordinator,
+            eventBus: eventBus
+        )
+        self.objectRefStore = ObjectReferenceStore(store: store)
+        self.summarizer = ConversationSummarizer()
+        self.unknownReconciler = UnknownReconciler(
+            store: store,
+            scheduler: scheduler,
+            policyEngine: policyEngine,
+            capabilityRegistry: capabilityRegistry,
+            broker: brokerEngine,
+            eventBus: eventBus
+        )
+        self.preAuthRunner = PreAuthorizationRuleRunner(
+            policyEngine: policyEngine,
+            broker: brokerEngine,
+            capabilityRegistry: capabilityRegistry,
+            store: store
+        )
         self.daemonGenerationID = daemonGenerationID
         self.ipcTransportLabel = ipcTransportLabel
         self.flashClient = flashClient
@@ -187,6 +217,8 @@ public actor AgentOrchestrator {
         let candidateMemories = try await store.searchMemories(query: trimmed, limit: 10)
         let capabilities = await capabilityRegistry.allCapabilities()
         let activeTasks = try await store.listTasks(conversationID: conversationID, activeOnly: true, limit: 5)
+        let conversationSummary = (try? await store.getConversation(id: conversationID))?.summary
+        let recentObjectRefs = await objectRefStore.recentReferences(conversationID: conversationID, limit: 8)
 
         // Determine whether external Flash provider is configured & authorized
         guard let flash = flashClient else {
@@ -232,7 +264,9 @@ public actor AgentOrchestrator {
             capabilities: capabilities,
             activeTasks: activeTasks,
             targetModelScope: flash.config.providerID,
-            allowLongTermMemorySharing: allowMemoryShare
+            allowLongTermMemorySharing: allowMemoryShare,
+            conversationSummary: conversationSummary,
+            objectReferences: recentObjectRefs
         )
         trace.t2ContextBuiltMs = elapsedMs()
 
@@ -526,16 +560,51 @@ public actor AgentOrchestrator {
                 elapsedMs: elapsedMs
             )
 
-        case .proposeWorkflow, .delegate, .continueTask:
+        case .proposeWorkflow:
+            let outcome = try await workflowEngine.runWorkflow(
+                taskID: task.id,
+                conversationID: conversationID,
+                initiatingMessageID: persistedUserMsg.id,
+                userGoal: trimmed,
+                proposals: decision.workflowProposals,
+                reasoningModel: flashResult.modelID,
+                providerID: flash.config.providerID,
+                modelID: flash.config.modelID,
+                flashClient: flash,
+                flashAPIKey: apiKey,
+                localOnly: request.preferences.localOnly,
+                allowDiagnosticUnverified: allowDiagnosticUnverified
+            )
+            for receipt in outcome.receipts {
+                _ = await objectRefStore.recordReferences(from: receipt, conversationID: conversationID)
+            }
+            if outcome.finalMessage != nil {
+                _ = try? await summarizer.refreshConversationSummary(conversationID: conversationID, store: store)
+            }
+            trace.executorUsed = "local_workflow"
+            trace.outcomeStatus = outcome.task.state.rawValue
+            trace.t10UIPresentedMs = elapsedMs()
+            try? await store.saveTelemetryTrace(trace)
+            return SubmitMessageResponse(
+                conversationID: conversationID,
+                userMessage: persistedUserMsg,
+                assistantMessage: outcome.finalMessage,
+                task: outcome.task,
+                pendingApproval: outcome.pendingApproval,
+                receipt: outcome.receipts.last,
+                trace: trace
+            )
+
+        case .delegate, .continueTask:
             let targetDesc = decision.delegateTarget?.rawValue ?? decision.kind.rawValue
-            let updatedTask = try await scheduler.transition(taskID: task.id, to: .needClarification, summary: "高级执行器尚未在 Phase 1 启用")
+            let updatedTask = try await scheduler.transition(taskID: task.id, to: .needClarification, summary: "专业执行器将在 Phase 3–5 按阶段启用")
             let attr = ExecutionAttribution(reasoningModel: flashResult.modelID, reasoningLocation: .remoteCloud, executionLocation: .localDevice, verificationStatus: .unavailable)
             let final = try await replyCoordinator.finalizeReply(
                 conversationID: conversationID,
                 taskID: task.id,
                 initiatingMessageID: persistedUserMsg.id,
                 source: .localSystem,
-                content: "该请求涉及 \(targetDesc)（多步骤工作流或专业执行器），计划在 Phase 2–5 按阶段启用。当前阶段仅开放单步本机只读查询与经确认的可逆系统操作。",
+                content: "该请求涉及专业执行器 \(targetDesc)（Dot / OpenCode / Codex / Visual Bridge），计划在 Phase 3–5 按阶段启用。当前 Phase 2 已开放本机 L2 多步工作流、日程/提醒/闹钟受控读写与只读授权文件访问。",
                 attribution: attr
             )
             trace.outcomeStatus = "deferred_to_later_phase"
@@ -721,6 +790,7 @@ public actor AgentOrchestrator {
             taskID: taskID,
             receipt: receipt
         )
+        _ = await objectRefStore.recordReferences(from: receipt, conversationID: conversationID)
 
         let replyText = ReplyCoordinator.formatReceiptReply(receipt: receipt, reasoningModel: reasoningModel)
         let locality: ExecutionLocality = (receipt.executionLocality == .fixtureIsolated)
@@ -744,6 +814,7 @@ public actor AgentOrchestrator {
             content: replyText,
             attribution: attr
         )
+        _ = try? await summarizer.refreshConversationSummary(conversationID: conversationID, store: store)
 
         trace.executorUsed = "agent_execd:\(receipt.backend.rawValue)"
         trace.outcomeStatus = finalTaskState.rawValue
@@ -789,9 +860,10 @@ public actor AgentOrchestrator {
         guard let task = try await store.getTask(id: request.taskID) else {
             throw IPCErrorPayload(code: "task_not_found", message: "未找到任务 \(request.taskID)")
         }
+        let steps = try await store.listTaskSteps(taskID: task.id)
         let events = try await store.listTaskEvents(taskID: task.id)
         let receipts = try await store.listReceipts(taskID: task.id)
-        return GetTaskResponse(task: task, steps: [], events: events, receipts: receipts)
+        return GetTaskResponse(task: task, steps: steps, events: events, receipts: receipts)
     }
 
     public func listTasks(_ request: ListTasksRequest) async throws -> ListTasksResponse {
@@ -821,7 +893,8 @@ public actor AgentOrchestrator {
         } else {
             cancelled = try await scheduler.transition(taskID: task.id, to: .cancelled, errorReason: request.reason ?? "user_cancelled")
         }
-        // Also cancel any pending approvals attached to this task
+        // Also cancel any pending approvals and workflow state attached to this task
+        await workflowEngine.clearPendingWorkflow(forTaskID: task.id)
         let pending = try await store.listPendingApprovals(conversationID: task.conversationID).filter { $0.taskID == task.id }
         for var approval in pending {
             approval.status = .rejected
@@ -865,6 +938,23 @@ public actor AgentOrchestrator {
         approval.resolvedAt = Date()
         try await store.upsertApproval(approval)
         await eventBus.publish(kind: .approvalResolved, conversationID: approval.conversationID, taskID: approval.taskID, approval: approval)
+
+        // Phase 2: Check whether this approval resumes a multi-step L2 workflow
+        if await workflowEngine.hasPendingWorkflow(approvalID: approval.id) {
+            let outcome = try await workflowEngine.resumeAfterApproval(approval: approval)
+            for receipt in outcome.receipts {
+                _ = await objectRefStore.recordReferences(from: receipt, conversationID: approval.conversationID)
+            }
+            if outcome.finalMessage != nil {
+                _ = try? await summarizer.refreshConversationSummary(conversationID: approval.conversationID, store: store)
+            }
+            return ApprovalDecisionResponse(
+                approval: approval,
+                task: outcome.task,
+                assistantMessage: outcome.finalMessage,
+                receipt: outcome.receipts.last
+            )
+        }
 
         guard let pending = pendingProposalsByApprovalID.removeValue(forKey: approval.id),
               let task = try await store.getTask(id: approval.taskID),
@@ -939,6 +1029,25 @@ public actor AgentOrchestrator {
         pendingProposalsByApprovalID.removeValue(forKey: approval.id)
         await eventBus.publish(kind: .approvalResolved, conversationID: approval.conversationID, taskID: approval.taskID, approval: approval)
 
+        // Phase 2: Preserve verified read results when rejecting a workflow's write step
+        if await workflowEngine.hasPendingWorkflow(approvalID: approval.id) {
+            let outcome = try await workflowEngine.handleApprovalRejected(approval: approval)
+            try? await store.appendAuditEvent(AuditEventRecord(
+                taskID: approval.taskID,
+                category: "approval",
+                action: approval.operation,
+                decision: "user_rejected_workflow_step",
+                actor: "user",
+                detail: approval.targetResource
+            ))
+            return ApprovalDecisionResponse(
+                approval: approval,
+                task: outcome.task,
+                assistantMessage: outcome.finalMessage,
+                receipt: outcome.receipts.last
+            )
+        }
+
         let cancelledTask = try await scheduler.transition(taskID: approval.taskID, to: .cancelled, errorReason: "user_rejected_approval")
         var assistantMessage: MessageRecord?
         if let userMsg = try await store.getMessage(id: cancelledTask.initiatingMessageID) {
@@ -962,6 +1071,73 @@ public actor AgentOrchestrator {
             detail: approval.targetResource
         ))
         return ApprovalDecisionResponse(approval: approval, task: cancelledTask, assistantMessage: assistantMessage)
+    }
+
+    /// Spec §15.2 Read-only reconciliation for `Unknown` tasks (NEVER blind-retries mutating operations).
+    public func reconcileTask(_ request: ReconcileTaskRequest) async throws -> ReconcileTaskResponse {
+        let outcome = try await unknownReconciler.reconcile(
+            taskID: request.taskID,
+            allowDiagnosticUnverified: request.allowDiagnosticUnverified
+        )
+        if let receipt = outcome.readOnlyReceipt {
+            _ = await objectRefStore.recordReferences(from: receipt, conversationID: outcome.task.conversationID)
+        }
+        if let approval = outcome.pendingApproval, let proposal = outcome.pendingProposalForResubmit {
+            pendingProposalsByApprovalID[approval.id] = (proposal, nil, request.allowDiagnosticUnverified)
+        }
+        return ReconcileTaskResponse(
+            task: outcome.task,
+            readOnlyReceipt: outcome.readOnlyReceipt,
+            pendingApproval: outcome.pendingApproval,
+            summary: outcome.summary
+        )
+    }
+
+    /// Spec §17.3 & §17.6: Persists a bounded P1 pre-authorization rule. Strictly rejects P2/P3 operations.
+    public func createPreAuthorization(_ rule: PreAuthorizationRule) async throws -> PreAuthorizationRule {
+        guard rule.operation == "settings.set" else {
+            throw IPCErrorPayload(code: "preauth_only_p1_allowed", message: "仅允许对 P1 低风险可逆系统设置（settings.set）配置预授权规则；P2/P3 操作禁止预授权（Spec §17.4）。")
+        }
+        let validTargets = Set(PolicyEngine.writableFractionSettings.union(PolicyEngine.writableBooleanSettings).map { "settings.\($0)" })
+        guard validTargets.contains(rule.targetResource) else {
+            throw IPCErrorPayload(code: "preauth_unsupported_target", message: "不支持对 \(rule.targetResource) 创建预授权规则。")
+        }
+        guard rule.maxExecutionsPerDay >= 1, rule.maxExecutionsPerDay <= 20 else {
+            throw IPCErrorPayload(code: "preauth_invalid_daily_cap", message: "每日最大执行次数须在 1..20 之间。")
+        }
+        guard rule.expiresAt > Date() else {
+            throw IPCErrorPayload(code: "preauth_already_expired", message: "预授权规则有效期必须晚于当前时间。")
+        }
+        let boundRule = PreAuthorizationRule(
+            id: rule.id,
+            userIdentity: rule.userIdentity.isEmpty ? "owner" : rule.userIdentity,
+            deviceID: rule.deviceID.isEmpty ? policyEngine.deviceID : rule.deviceID,
+            operation: rule.operation,
+            targetResource: rule.targetResource,
+            minNumericValue: rule.minNumericValue,
+            maxNumericValue: rule.maxNumericValue,
+            allowedBoolValues: rule.allowedBoolValues,
+            triggerCondition: rule.triggerCondition,
+            activeWeekdays: rule.activeWeekdays,
+            activeStartHour: rule.activeStartHour,
+            activeEndHour: rule.activeEndHour,
+            timeZoneIdentifier: rule.timeZoneIdentifier,
+            maxExecutionsPerDay: rule.maxExecutionsPerDay,
+            expiresAt: rule.expiresAt,
+            allowWhileLocked: rule.allowWhileLocked,
+            failurePolicy: rule.failurePolicy,
+            revoked: false,
+            createdAt: rule.createdAt
+        )
+        try await store.savePreAuthorization(boundRule)
+        try? await store.appendAuditEvent(AuditEventRecord(
+            category: "preauth_created",
+            action: boundRule.operation,
+            decision: "created",
+            actor: "user",
+            detail: "rule=\(boundRule.id) target=\(boundRule.targetResource) cap=\(boundRule.maxExecutionsPerDay)/day locked=\(boundRule.allowWhileLocked)"
+        ))
+        return boundRule
     }
 
     public func getCapabilities(_ request: GetCapabilitiesRequest) async -> GetCapabilitiesResponse {

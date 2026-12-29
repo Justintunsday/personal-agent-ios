@@ -61,7 +61,8 @@ struct TasksView: View {
     }
 
     private func taskRow(_ task: TaskRecord, cancellable: Bool) -> some View {
-        VStack(alignment: .leading, spacing: 6) {
+        let steps = store.taskStepsByTaskID[task.id] ?? []
+        return VStack(alignment: .leading, spacing: 6) {
             HStack {
                 Text(task.title).font(.body.weight(.medium)).lineLimit(1)
                 Spacer()
@@ -72,11 +73,45 @@ struct TasksView: View {
             if let summary = task.summary {
                 Text(summary).font(.footnote).foregroundStyle(.secondary)
             }
-            HStack {
+            if !steps.isEmpty {
+                VStack(alignment: .leading, spacing: 4) {
+                    ForEach(steps) { step in
+                        HStack(spacing: 6) {
+                            Image(systemName: stepIcon(step.status))
+                                .font(.caption2)
+                                .foregroundStyle(stepColor(step.status))
+                            Text("\(step.stepIndex + 1). \(step.operation)")
+                                .font(.caption.monospaced())
+                            Spacer()
+                            Text(step.status.rawValue)
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                }
+                .padding(.top, 2)
+            }
+            if task.state == .unknown {
+                Text("写入状态未确认：按规范绝不自动重试，请点击“只读核对”查询当前真实状态。")
+                    .font(.caption2)
+                    .foregroundStyle(.orange)
+            }
+            HStack(spacing: 12) {
                 Text("执行器：\(task.executor.rawValue)")
                     .font(.caption2)
                     .foregroundStyle(.secondary)
                 Spacer()
+                Button(steps.isEmpty ? "步骤详情" : "刷新步骤") {
+                    Task { await store.loadTaskDetail(id: task.id) }
+                }
+                .font(.caption)
+                if task.state == .unknown {
+                    Button("只读核对") {
+                        Task { await store.reconcileTask(id: task.id) }
+                    }
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.orange)
+                }
                 if cancellable {
                     Button("取消", role: .destructive) {
                         Task { await store.cancelTask(id: task.id) }
@@ -86,6 +121,30 @@ struct TasksView: View {
             }
         }
         .padding(.vertical, 4)
+        .task {
+            if store.taskStepsByTaskID[task.id] == nil {
+                await store.loadTaskDetail(id: task.id)
+            }
+        }
+    }
+
+    private func stepIcon(_ state: TaskState) -> String {
+        switch state {
+        case .succeeded: return "checkmark.circle.fill"
+        case .awaitingApproval: return "hand.raised.circle.fill"
+        case .unknown: return "questionmark.circle.fill"
+        case .failed, .cancelled: return "xmark.circle.fill"
+        default: return "clock.circle"
+        }
+    }
+
+    private func stepColor(_ state: TaskState) -> Color {
+        switch state {
+        case .succeeded: return .green
+        case .awaitingApproval, .unknown: return .orange
+        case .failed, .cancelled: return .red
+        default: return .secondary
+        }
     }
 }
 #endif

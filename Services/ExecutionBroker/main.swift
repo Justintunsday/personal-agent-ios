@@ -25,7 +25,7 @@ struct ExecutionBrokerMain {
         }
 
         do {
-            let generationID = DeviceIdentityProvider.newDaemonGenerationID()
+            let generationID = optionValue("--generation-id", in: args) ?? DeviceIdentityProvider.newDaemonGenerationID()
             let identityProvider = DeviceIdentityProvider()
             let deviceID = identityProvider.stableDeviceID(stateDirectory: stateDir)
             let healthChecker = RuntimeHealthChecker()
@@ -38,6 +38,42 @@ struct ExecutionBrokerMain {
             let dbPath = stateDir.appendingPathComponent("personal-agent.sqlite").path
             let store = try SQLiteStore(databasePath: dbPath)
             let registry = CapabilityRegistry(environment: snapshot)
+            let isFixtureMode = args.contains("--fixture-mode")
+            if isFixtureMode {
+                for (op, sub, mutates, risk) in [
+                    ("settings.get", "brightness", false, RiskLevel.p0ReadOnly),
+                    ("settings.set", "brightness", true, RiskLevel.p1Reversible)
+                ] {
+                    await registry.upsert(CapabilityRecord(
+                        key: CapabilityKey(
+                            operation: op,
+                            subSetting: sub,
+                            backend: .controlAPI,
+                            osBuild: snapshot.iosBuild,
+                            deviceKind: snapshot.deviceKind,
+                            executionIdentity: "uid:\(snapshot.executionUID)",
+                            componentVersion: "fixture-0.2",
+                            artifactVersion: "isolated-fixture"
+                        ),
+                        summary: "Isolated fixture \(op)(\(sub))",
+                        mutatesState: mutates,
+                        defaultRiskLevel: risk,
+                        flags: CapabilityFlags(
+                            implemented: true,
+                            buildCompatible: true,
+                            runtimeReady: true,
+                            authorized: !mutates,
+                            deviceVerified: false,
+                            available: true,
+                            degraded: true,
+                            unsupported: false
+                        ),
+                        verificationStatus: .fixtureTested,
+                        reason: "isolated_fixture_mode_only",
+                        diagnosticOnly: true
+                    ))
+                }
+            }
             let permitKey = try IPCAuthenticator.loadOrCreateSharedSecret(in: stateDir, filename: "permit.secret")
             let ipcSecret = try IPCAuthenticator.loadOrCreateSharedSecret(in: stateDir, filename: "execd-ipc.secret")
 
@@ -47,16 +83,23 @@ struct ExecutionBrokerMain {
                 permitSigningKey: permitKey,
                 store: store
             )
-            let iosctlPath = snapshot.components.first(where: { $0.name == "iosctl" })?.path
+            let iosctlPath = optionValue("--iosctl-path", in: args)
+                ?? snapshot.components.first(where: { $0.name == "iosctl" })?.path
+            let locality: ExecutionLocality = isFixtureMode ? .fixtureIsolated : .localDevice
             let broker = ExecutionBrokerEngine(
                 policyEngine: policyEngine,
                 capabilityRegistry: registry,
                 appleAdapter: AppleFrameworksAdapter(healthChecker: healthChecker, daemonGenerationID: generationID),
-                controlAdapter: ControlAPIAdapter(iosctlPath: iosctlPath),
+                controlAdapter: ControlAPIAdapter(
+                    iosctlPath: iosctlPath,
+                    executionLocality: locality,
+                    verificationOverride: isFixtureMode ? .fixtureTested : nil
+                ),
                 store: store
             )
 
-            let socketPath = stateDir.appendingPathComponent("run/agent-execd.sock").path
+            let socketPath = optionValue("--socket", in: args)
+                ?? stateDir.appendingPathComponent("run/agent-execd.sock").path
             let auth = IPCAuthenticator(sharedSecret: ipcSecret, daemonGenerationID: generationID)
             let server = UnixDomainSocketIPCServer(
                 socketPath: socketPath,
@@ -81,6 +124,11 @@ struct ExecutionBrokerMain {
             FileHandle.standardError.write(Data("agent-execd fatal error: \(error)\n".utf8))
             exit(2)
         }
+    }
+
+    private static func optionValue(_ flag: String, in args: [String]) -> String? {
+        guard let idx = args.firstIndex(of: flag), args.indices.contains(idx + 1) else { return nil }
+        return args[idx + 1]
     }
 
     private static func resolveStateDirectory(args: [String]) -> URL {

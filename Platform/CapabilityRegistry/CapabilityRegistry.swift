@@ -48,6 +48,11 @@ public actor CapabilityRegistry {
             }
         }
         for backend in priority {
+            if let match = matches.first(where: { $0.key.backend == backend && $0.flags.implemented && $0.flags.available && !$0.flags.unsupported }) {
+                return match
+            }
+        }
+        for backend in priority {
             if let match = matches.first(where: { $0.key.backend == backend }) {
                 return match
             }
@@ -106,7 +111,7 @@ public actor CapabilityRegistry {
     /// Builds the honest Phase 0 & Phase 1 baseline capability matrix (Spec §8.4, §8.5, §26 Phase 1).
     public static func buildBaselineCatalog(for env: PlatformEnvironmentSnapshot) -> [String: CapabilityRecord] {
         let identity = "uid:\(env.executionUID)"
-        let componentVer = "0.1.0-phase1"
+        let componentVer = "0.2.0-phase2"
         let artifactVer = "source-dev"
         let isIOS = env.deviceKind == .vphone || env.deviceKind == .physicalIPhone || env.deviceKind == .iosSimulator
         let isLegacyVerified20B101 = isIOS && env.iosBuild == "20B101" && env.bootstrapType == .rootless
@@ -380,7 +385,27 @@ public actor CapabilityRegistry {
             diagnosticOnly: !isLegacyVerified20B101
         ))
 
-        // 9. Calendar query — EventKit primary (Spec §8.2)
+        // 9. Calendar queries & P2 writes — EventKit primary (Spec §8.2, Phase 2)
+        list.append(CapabilityRecord(
+            key: makeKey("calendar.list", backend: .applePublicFramework),
+            summary: "列出已授权日历 (EventKit)",
+            mutatesState: false,
+            defaultRiskLevel: .p0ReadOnly,
+            flags: CapabilityFlags(
+                implemented: true,
+                buildCompatible: isIOS,
+                runtimeReady: isIOS,
+                authorized: false,
+                deviceVerified: false,
+                available: false,
+                degraded: false,
+                unsupported: !isIOS
+            ),
+            verificationStatus: .implemented,
+            reason: "requires_eventkit_authorization_and_ios26_verification",
+            historicalVerifiedBuilds: ["20B101"],
+            diagnosticOnly: true
+        ))
         list.append(CapabilityRecord(
             key: makeKey("calendar.events", backend: .applePublicFramework),
             summary: "查询已授权日历事件 (EventKit)",
@@ -401,8 +426,53 @@ public actor CapabilityRegistry {
             historicalVerifiedBuilds: ["20B101"],
             diagnosticOnly: true
         ))
+        for (op, label) in [
+            ("calendar.event_create", "在指定日历创建日程 (P2 需逐次确认)"),
+            ("calendar.event_delete", "删除指定 event_id 日程 (P2 需逐次确认)")
+        ] {
+            list.append(CapabilityRecord(
+                key: makeKey(op, backend: .applePublicFramework),
+                summary: label,
+                mutatesState: true,
+                defaultRiskLevel: .p2Sensitive,
+                flags: CapabilityFlags(
+                    implemented: true,
+                    buildCompatible: isIOS,
+                    runtimeReady: isIOS,
+                    authorized: false,
+                    deviceVerified: false,
+                    available: false,
+                    degraded: false,
+                    unsupported: !isIOS
+                ),
+                verificationStatus: .implemented,
+                reason: "requires_eventkit_write_auth_and_ios26_verification",
+                historicalVerifiedBuilds: ["20B101"],
+                diagnosticOnly: true
+            ))
+        }
 
-        // 10. Reminders query — EventKit primary, ReminderKit fallback (Spec §8.2)
+        // 10. Reminders queries & P2 writes — EventKit primary, ReminderKit fallback (Spec §8.2, Phase 2)
+        list.append(CapabilityRecord(
+            key: makeKey("reminders.lists", backend: .applePublicFramework),
+            summary: "列出已授权提醒事项清单 (EventKit)",
+            mutatesState: false,
+            defaultRiskLevel: .p0ReadOnly,
+            flags: CapabilityFlags(
+                implemented: true,
+                buildCompatible: isIOS,
+                runtimeReady: isIOS,
+                authorized: false,
+                deviceVerified: false,
+                available: false,
+                degraded: false,
+                unsupported: !isIOS
+            ),
+            verificationStatus: .implemented,
+            reason: "requires_reminders_authorization_and_ios26_verification",
+            historicalVerifiedBuilds: ["20B101"],
+            diagnosticOnly: true
+        ))
         list.append(CapabilityRecord(
             key: makeKey("reminders.list", backend: .applePublicFramework),
             summary: "查询已授权提醒事项 (EventKit / ReminderKit 备选)",
@@ -423,6 +493,89 @@ public actor CapabilityRegistry {
             historicalVerifiedBuilds: ["20B101"],
             diagnosticOnly: true
         ))
+        for (op, label) in [
+            ("reminders.create", "向指定清单新增提醒事项 (P2 需逐次确认)"),
+            ("reminders.update", "修改指定提醒事项标题 (P2 需逐次确认)"),
+            ("reminders.complete", "标记指定提醒事项为已完成 (P2 需逐次确认)"),
+            ("reminders.delete", "删除指定提醒事项 (P2 需逐次确认)")
+        ] {
+            list.append(CapabilityRecord(
+                key: makeKey(op, backend: .applePublicFramework),
+                summary: label,
+                mutatesState: true,
+                defaultRiskLevel: .p2Sensitive,
+                flags: CapabilityFlags(
+                    implemented: true,
+                    buildCompatible: isIOS,
+                    runtimeReady: isIOS,
+                    authorized: false,
+                    deviceVerified: false,
+                    available: false,
+                    degraded: false,
+                    unsupported: !isIOS
+                ),
+                verificationStatus: .implemented,
+                reason: "requires_reminders_write_auth_and_ios26_verification",
+                historicalVerifiedBuilds: ["20B101"],
+                diagnosticOnly: true
+            ))
+        }
+
+        // 11. Alarm P2 writes — kept strictly separated between assistant AlarmKit & system Clock (Spec §8.2, Phase 2)
+        for (op, label) in [
+            ("alarms.create", "创建系统闹钟 (P2 需逐次确认)"),
+            ("alarms.update", "修改指定闹钟 (P2 需逐次确认)"),
+            ("alarms.set_enabled", "开关指定闹钟 (P2 需逐次确认)"),
+            ("alarms.delete", "删除指定闹钟 (P2 需逐次确认)")
+        ] {
+            list.append(CapabilityRecord(
+                key: makeKey(op, sub: "system_clock", backend: .controlAPI),
+                summary: label,
+                mutatesState: true,
+                defaultRiskLevel: .p2Sensitive,
+                flags: CapabilityFlags(
+                    implemented: true,
+                    buildCompatible: isLegacyVerified20B101,
+                    runtimeReady: hasIosctl,
+                    authorized: false,
+                    deviceVerified: isLegacyVerified20B101,
+                    available: isLegacyVerified20B101 && hasIosctl,
+                    degraded: false,
+                    unsupported: !isLegacyVerified20B101
+                ),
+                verificationStatus: isLegacyVerified20B101 ? .deviceVerified : .unavailable,
+                reason: isLegacyVerified20B101 ? nil : "requires_ios26_mobiletimer_revalidation",
+                historicalVerifiedBuilds: ["20B101"],
+                diagnosticOnly: !isLegacyVerified20B101
+            ))
+        }
+
+        // 12. Authorized-directory read-only file access (Spec §8.4, §27.3, Phase 2)
+        for (op, label) in [
+            ("files.list", "列出用户已授权目录内的文件（只读）"),
+            ("files.read", "读取用户已授权目录内的文件内容（只读，限制字节数）")
+        ] {
+            list.append(CapabilityRecord(
+                key: makeKey(op, backend: .localCore),
+                summary: label,
+                mutatesState: false,
+                defaultRiskLevel: .p0ReadOnly,
+                flags: CapabilityFlags(
+                    implemented: true,
+                    buildCompatible: true,
+                    runtimeReady: true,
+                    authorized: true, // Per-path authorization enforced strictly by PolicyEngine + broker authorizedFileRoots
+                    deviceVerified: isLegacyVerified20B101,
+                    available: true,
+                    degraded: !isIOS,
+                    unsupported: false
+                ),
+                verificationStatus: isLegacyVerified20B101 ? .deviceVerified : (isIOS ? .implemented : .hostTested),
+                reason: isIOS ? (isLegacyVerified20B101 ? nil : "pending_ios26_vphone_verification") : "host_authorized_root_readonly",
+                historicalVerifiedBuilds: [],
+                diagnosticOnly: false
+            ))
+        }
 
         // Explicitly disabled capabilities per Spec §8.4 (Focus mode, Cellular control)
         for (op, label) in [("settings.set", "focus_mode"), ("settings.set", "cellular")] {

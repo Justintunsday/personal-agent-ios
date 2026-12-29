@@ -44,7 +44,9 @@ public struct ContextBuilder: Sendable {
         capabilities: [CapabilityRecord],
         activeTasks: [TaskRecord],
         targetModelScope: String,
-        allowLongTermMemorySharing: Bool
+        allowLongTermMemorySharing: Bool,
+        conversationSummary: String? = nil,
+        objectReferences: [ConversationObjectReference] = []
     ) -> BuiltContext {
         let now = Date()
         var categories: Set<DataCategory> = [.ordinaryMessage, .minimalContext]
@@ -77,6 +79,13 @@ public struct ContextBuilder: Sendable {
         if !activeTasks.isEmpty {
             let taskSummary = activeTasks.prefix(3).map { "- 任务 \($0.id.prefix(8)): \($0.title) [\($0.state.rawValue)]" }.joined(separator: "\n")
             capSummary += "\n\n## 当前活跃任务\n\(taskSummary)"
+        }
+        if !objectReferences.isEmpty {
+            let refText = ObjectReferenceStore.formatForContext(objectReferences)
+            capSummary += "\n\n## 最近核验对象引用（可供精确指代，写入仍需本机确认）\n\(refText)"
+        }
+        if let summary = conversationSummary?.trimmingCharacters(in: .whitespacesAndNewlines), !summary.isEmpty {
+            capSummary += "\n\n## 较早对话压缩摘要\n\(SecretRedactor.redact(summary))"
         }
 
         let memSummary = permittedMemories.map { "- [\($0.tier.rawValue)] \($0.content)" }.joined(separator: "\n")

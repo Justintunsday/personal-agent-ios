@@ -21,6 +21,7 @@ public final class AgentAppStore: ObservableObject {
     @Published public var streamingMessageID: String?
 
     @Published public var tasks: [TaskRecord] = []
+    @Published public var taskStepsByTaskID: [String: [TaskStepRecord]] = [:]
     @Published public var pendingApprovals: [ApprovalRequestRecord] = []
     @Published public var memories: [MemoryItem] = []
     @Published public var capabilities: [CapabilityRecord] = []
@@ -174,6 +175,41 @@ public final class AgentAppStore: ObservableObject {
         guard let client = ipcClient else { return }
         if let res: ListTasksResponse = try? await client.call(.listTasks, payload: ListTasksRequest(limit: 50)) {
             tasks = res.tasks
+        }
+    }
+
+    public func loadTaskDetail(id: String) async {
+        guard let client = ipcClient else { return }
+        if let res: GetTaskResponse = try? await client.call(.getTask, payload: GetTaskRequest(taskID: id)) {
+            taskStepsByTaskID[id] = res.steps
+        }
+    }
+
+    public func reconcileTask(id: String) async {
+        guard let client = ipcClient else { return }
+        do {
+            let res: ReconcileTaskResponse = try await client.call(
+                .reconcileTask,
+                payload: ReconcileTaskRequest(taskID: id)
+            )
+            notice = res.summary
+            await loadTasks()
+            await loadTaskDetail(id: id)
+            await loadPermissions()
+            if let convID = selectedConversationID { await loadConversation(id: convID) }
+        } catch {
+            notice = "只读核对失败：\(error.localizedDescription)"
+        }
+    }
+
+    public func createPreAuthorization(_ rule: PreAuthorizationRule) async {
+        guard let client = ipcClient else { return }
+        do {
+            let _: PreAuthorizationRule = try await client.call(.createPreAuthorization, payload: rule)
+            notice = "已创建预授权规则（随时可一键撤销）。"
+            await loadPermissions()
+        } catch {
+            notice = "创建预授权规则失败：\(error.localizedDescription)"
         }
     }
 

@@ -34,7 +34,7 @@ struct AgentDaemonMain {
             try FileManager.default.createDirectory(at: stateDir, withIntermediateDirectories: true)
             chmod(stateDir.path, 0o700)
 
-            let generationID = DeviceIdentityProvider.newDaemonGenerationID()
+            let generationID = optionValue("--generation-id", in: args) ?? DeviceIdentityProvider.newDaemonGenerationID()
             let identityProvider = DeviceIdentityProvider()
             let deviceID = identityProvider.stableDeviceID(stateDirectory: stateDir)
             let healthChecker = RuntimeHealthChecker()
@@ -74,13 +74,19 @@ struct AgentDaemonMain {
             let memoryService = MemoryService(store: store)
             let iosctlPath = snapshot.components.first(where: { $0.name == "iosctl" })?.path
 
-            let broker = ExecutionBrokerEngine(
-                policyEngine: policyEngine,
-                capabilityRegistry: registry,
-                appleAdapter: AppleFrameworksAdapter(healthChecker: healthChecker, daemonGenerationID: generationID),
-                controlAdapter: ControlAPIAdapter(iosctlPath: iosctlPath),
-                store: store
-            )
+            let broker: any ExecutionBrokerProtocol
+            if let remoteExecdSocket = optionValue("--execd-socket", in: args) {
+                let execdSecret = try IPCAuthenticator.loadOrCreateSharedSecret(in: stateDir, filename: "execd-ipc.secret")
+                broker = RemoteIPCExecutionBroker(socketPath: remoteExecdSocket, sharedSecret: execdSecret, clientName: "agentd")
+            } else {
+                broker = ExecutionBrokerEngine(
+                    policyEngine: policyEngine,
+                    capabilityRegistry: registry,
+                    appleAdapter: AppleFrameworksAdapter(healthChecker: healthChecker, daemonGenerationID: generationID),
+                    controlAdapter: ControlAPIAdapter(iosctlPath: iosctlPath),
+                    store: store
+                )
+            }
 
             let flashClient = buildConfiguredFlashClient()
             let orchestrator = AgentOrchestrator(
@@ -193,6 +199,11 @@ struct AgentDaemonMain {
             thinkingMode: .disabled
         )
         return FlashDirectHTTPClient(config: cfg)
+    }
+
+    private static func optionValue(_ flag: String, in args: [String]) -> String? {
+        guard let idx = args.firstIndex(of: flag), args.indices.contains(idx + 1) else { return nil }
+        return args[idx + 1]
     }
 
     private static func resolveStateDirectory(args: [String]) -> URL {

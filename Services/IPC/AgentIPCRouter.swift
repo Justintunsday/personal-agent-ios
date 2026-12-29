@@ -116,6 +116,14 @@ public enum AgentIPCRouter {
                 case .getDiagnostics:
                     return encodeOK(await orchestrator.getDiagnostics())
 
+                case .reconcileTask:
+                    let dto = try decoder.decode(ReconcileTaskRequest.self, from: payloadData)
+                    return encodeOK(try await orchestrator.reconcileTask(dto))
+
+                case .createPreAuthorization:
+                    let dto = try decoder.decode(PreAuthorizationRule.self, from: payloadData)
+                    return encodeOK(try await orchestrator.createPreAuthorization(dto))
+
                 case .executeTool:
                     return IPCResponseEnvelope(
                         requestID: request.requestID,

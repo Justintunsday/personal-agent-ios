@@ -33,6 +33,10 @@ public enum IPCMethod: String, Codable, Sendable, CaseIterable {
     case revokePermission = "RevokePermission"
     case getDiagnostics = "GetDiagnostics"
 
+    // Phase 2 extensions (Unknown reconciliation & bounded pre-authorization rule management)
+    case reconcileTask = "ReconcileTask"
+    case createPreAuthorization = "CreatePreAuthorization"
+
     // Dedicated agentd -> agent-execd restricted execution RPC (Spec §6.3)
     case executeTool = "ExecuteTool"
 }
@@ -490,3 +494,34 @@ public struct BrokerExecuteResponse: Codable, Sendable, Equatable {
     public let receipt: ExecutionReceipt
     public init(receipt: ExecutionReceipt) { self.receipt = receipt }
 }
+
+/// Phase 2 read-only reconciliation for `Unknown` tasks (Spec §15.2).
+public struct ReconcileTaskRequest: Codable, Sendable, Equatable {
+    public let taskID: String
+    public let allowDiagnosticUnverified: Bool
+
+    public init(taskID: String, allowDiagnosticUnverified: Bool = false) {
+        self.taskID = taskID
+        self.allowDiagnosticUnverified = allowDiagnosticUnverified
+    }
+}
+
+public struct ReconcileTaskResponse: Codable, Sendable, Equatable {
+    public let task: TaskRecord
+    public let readOnlyReceipt: ExecutionReceipt?
+    public let pendingApproval: ApprovalRequestRecord?
+    public let summary: String
+
+    public init(
+        task: TaskRecord,
+        readOnlyReceipt: ExecutionReceipt? = nil,
+        pendingApproval: ApprovalRequestRecord? = nil,
+        summary: String
+    ) {
+        self.task = task
+        self.readOnlyReceipt = readOnlyReceipt
+        self.pendingApproval = pendingApproval
+        self.summary = summary
+    }
+}
+

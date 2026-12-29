@@ -387,3 +387,34 @@ public struct DiagnosticsSnapshot: Codable, Sendable, Equatable {
         self.memoryResidentBytes = memoryResidentBytes
     }
 }
+
+/// Verified working-memory object reference extracted from tool receipts (Spec §13.1, Phase 2).
+/// Enables safe coreference resolution ("刚才那个提醒" -> concrete reminder_id) while writes still require approval.
+public struct ConversationObjectReference: Codable, Sendable, Equatable, Identifiable {
+    public let id: String
+    public let conversationID: String
+    public let kind: String // e.g. "calendar", "event", "reminder_list", "reminder", "alarm", "setting", "file"
+    public let objectID: String
+    public let label: String
+    public let sourceOperation: String
+    public let updatedAt: Date
+
+    public init(
+        id: String = UUID().uuidString,
+        conversationID: String,
+        kind: String,
+        objectID: String,
+        label: String,
+        sourceOperation: String,
+        updatedAt: Date = Date()
+    ) {
+        self.id = id
+        self.conversationID = conversationID
+        self.kind = kind
+        self.objectID = objectID
+        self.label = label
+        self.sourceOperation = sourceOperation
+        self.updatedAt = updatedAt
+    }
+}
+
