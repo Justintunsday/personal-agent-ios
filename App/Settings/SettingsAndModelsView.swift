@@ -8,6 +8,9 @@ struct SettingsAndModelsView: View {
     @State private var flashBaseURL = "https://api.deepseek.com"
     @State private var flashModelID = "deepseek-chat"
     @State private var flashAPIKey = ""
+    @State private var dotBaseURL = ""
+    @State private var dotAPIKey = ""
+    @State private var quietHoursEnabled = true
     @State private var savedBanner: String?
 
     var body: some View {
@@ -30,11 +33,26 @@ struct SettingsAndModelsView: View {
                 }
             }
 
-            Section("专业执行器状态（Phase 1 隔离边界）") {
-                LabeledContent("OpenCode CLI (2.6.7)", value: "Phase 4 按需（空闲 0 进程）")
-                LabeledContent("Codex CLI (Rust)", value: "Phase 5（待 §11.5 隔离实测）")
-                LabeledContent("OpenAI Dot (dots-bridge)", value: "Phase 3 长期异步任务")
-                LabeledContent("iOSRemoteBridge 视觉", value: "Phase 4（codex/device-observation）")
+            Section("OpenAI Dot（dots-bridge）与静默时段") {
+                TextField("dots-bridge HTTPS 地址", text: $dotBaseURL)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                SecureField("dots-bridge Bearer Key（Keychain）", text: $dotAPIKey)
+                Button("保存 Dot Key 到 Keychain") {
+                    let ok = AgentKeychainStore.shared.saveSecret(dotAPIKey, account: "dots_bridge_api_key")
+                    savedBanner = ok ? "Dot Key 已保存到本机 Keychain" : "Keychain 保存失败（非 iOS 环境或权限不足）"
+                    dotAPIKey = ""
+                }
+                Toggle("夜间静默时段（23:00–07:00，锁屏脱敏通知）", isOn: $quietHoursEnabled)
+            }
+
+            Section("专业执行器与系统入口隔离边界（Phase 3–5）") {
+                LabeledContent("OpenAI Dot (dots-bridge)", value: "Outbox/Inbox 异步（无本机自动写权）")
+                LabeledContent("iOSRemoteBridge 视觉", value: "单一租约 / 10步 / 需重观察")
+                LabeledContent("OpenCode CLI (2.6.7)", value: "按需 Headless（空闲 0 进程）")
+                LabeledContent("Codex CLI (Rust)", value: "§11.5 隔离门控（未实测前仅输出任务包）")
+                LabeledContent("Siri / App Intents / Live Activity", value: "统一经 agentd（无 root 旁路）")
+                LabeledContent("可选端侧模型", value: "未验收前仅支持确定性本机查询")
             }
 
             Section("本机系统能力矩阵（Spec §8.5）") {

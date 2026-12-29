@@ -23,7 +23,7 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 BUNDLE_ID = "com.personalagent.ios"
-VERSION = "0.4.0"
+VERSION = "0.5.0"
 BUILD_NUMBER = "1"
 MIN_IOS = "16.1"
 
@@ -257,7 +257,7 @@ def main() -> None:
         run([
             sys.executable, str(ROOT / "Packaging/RootHide/package_deb.py"),
             "--scheme", args.scheme,
-            "--version", f"{VERSION}-phase4",
+            "--version", f"{VERSION}-phase5",
             "--binaries-dir", str(work),
             "--output-dir", str(deb_out),
         ])

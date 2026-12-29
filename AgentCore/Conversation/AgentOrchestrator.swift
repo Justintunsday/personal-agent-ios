@@ -27,6 +27,9 @@ public actor AgentOrchestrator {
     public let visualGuard: VisualObservationGuard
     public let openCodeSupervisor: OpenCodeSupervisor
     public let restrictedMCPProxy: RestrictedMCPProxy
+    public let codexGateway: CodexExecutionGateway
+    public let localModelGateway: LocalModelRuntimeGateway
+    public let systemEntryGateway: SystemEntryGateway
 
     public let daemonGenerationID: String
     public let ipcTransportLabel: String
@@ -107,6 +110,9 @@ public actor AgentOrchestrator {
             broker: brokerEngine,
             store: store
         )
+        self.codexGateway = CodexExecutionGateway()
+        self.localModelGateway = LocalModelRuntimeGateway()
+        self.systemEntryGateway = SystemEntryGateway(store: store)
         self.daemonGenerationID = daemonGenerationID
         self.ipcTransportLabel = ipcTransportLabel
         self.flashClient = flashClient
@@ -126,6 +132,26 @@ public actor AgentOrchestrator {
 
     public func syncDotInbox(now: Date = Date()) async throws -> DotSyncCycleSummary {
         try await dotCoordinator.syncOnce(now: now)
+    }
+
+    public func handleSystemEntry(_ invocation: SystemEntryInvocation) async throws -> SystemEntryResponse {
+        try await systemEntryGateway.handleInvocation(invocation, orchestrator: self)
+    }
+
+    public func buildLiveActivitySnapshot(now: Date = Date()) async throws -> LiveActivityTaskStateSnapshot {
+        try await systemEntryGateway.buildLiveActivitySnapshot(now: now)
+    }
+
+    public func evaluateLocalModelAvailability() async -> LocalModelAvailability {
+        await localModelGateway.evaluateAvailability()
+    }
+
+    public func submitCodexDevelopmentTask(
+        _ spec: CodexDevelopmentTaskSpec,
+        auditReport: CodexIsolationAuditReport,
+        executablePath: String? = nil
+    ) async -> CodexTaskOutcome {
+        await codexGateway.submitDevelopmentTask(spec, auditReport: auditReport, executablePath: executablePath)
     }
 
     // MARK: - 1. SubmitMessage (Spec §6.5, §10.1, §10.2)
@@ -274,6 +300,24 @@ public actor AgentOrchestrator {
         let activeTasks = try await store.listTasks(conversationID: conversationID, activeOnly: true, limit: 5)
         let conversationSummary = (try? await store.getConversation(id: conversationID))?.summary
         let recentObjectRefs = await objectRefStore.recentReferences(conversationID: conversationID, limit: 8)
+
+        // Spec §4.3 & §31: In localOnly mode, permit ONLY deterministic authorized P0 reads without claiming arbitrary offline NLU
+        if request.preferences.localOnly,
+           let deterministicProposal = await localModelGateway.matchDeterministicOfflineRead(
+               utterance: trimmed,
+               messageID: persistedUserMsg.id
+           ) {
+            return try await handleActionProposal(
+                proposal: deterministicProposal,
+                conversationID: conversationID,
+                userMessage: persistedUserMsg,
+                taskID: task.id,
+                reasoningModel: nil,
+                allowDiagnosticUnverified: allowDiagnosticUnverified,
+                trace: &trace,
+                elapsedMs: elapsedMs
+            )
+        }
 
         // Determine whether external Flash provider is configured & authorized
         guard let flash = flashClient else {
@@ -1271,6 +1315,7 @@ public actor AgentOrchestrator {
         let journalMode = (try? await store.currentJournalMode()) ?? "unknown"
 
         let openCodeActive = await openCodeSupervisor.activeProcessCount
+        let codexActive = await codexGateway.activeProcessCount
 
         return DiagnosticsSnapshot(
             environment: env,
@@ -1281,7 +1326,7 @@ public actor AgentOrchestrator {
             flashConfigured: flashClient != nil,
             flashProviderID: flashClient?.config.providerID,
             openCodeRunningProcesses: openCodeActive,
-            codexRunningProcesses: codexBoundary.activeProcessCount,
+            codexRunningProcesses: codexActive,
             recentTraces: traces,
             sqliteJournalMode: journalMode,
             memoryResidentBytes: RuntimeHealthChecker.currentResidentMemoryBytes()
