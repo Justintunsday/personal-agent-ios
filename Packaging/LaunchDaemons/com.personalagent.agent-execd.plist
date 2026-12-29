@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>com.personalagent.agent-execd</string>
+	<key>UserName</key>
+	<string>mobile</string>
+	<key>GroupName</key>
+	<string>mobile</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/usr/libexec/personal-agent/agent-execd-launcher</string>
+	</array>
+	<key>MachServices</key>
+	<dict>
+		<key>com.personalagent.agent-execd</key>
+		<true/>
+	</dict>
+	<key>RunAtLoad</key>
+	<false/>
+	<key>KeepAlive</key>
+	<false/>
+	<key>ThrottleInterval</key>
+	<integer>5</integer>
+	<key>Umask</key>
+	<integer>63</integer>
+	<key>StandardOutPath</key>
+	<string>/var/mobile/Library/Logs/PersonalAgent/agent-execd.log</string>
+	<key>StandardErrorPath</key>
+	<string>/var/mobile/Library/Logs/PersonalAgent/agent-execd.err.log</string>
+</dict>
+</plist>

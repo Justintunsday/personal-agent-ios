@@ -1,0 +1,48 @@
+name: Build iOS 26 Liquid Glass App & RootHide Package
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ main ]
+    paths:
+      - 'App/**'
+      - 'Contracts/**'
+      - 'Platform/**'
+      - 'Adapters/**'
+      - 'AgentCore/**'
+      - 'Services/**'
+      - 'Packaging/**'
+      - 'scripts/**'
+      - '.github/workflows/build-ios26-app.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  build-ios26-roothide:
+    name: Build iOS 26 Liquid Glass IPA & RootHide/Rootless .deb
+    runs-on: macos-26
+    timeout-minutes: 30
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.2.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Verify Xcode 26 Toolchain
+        run: |
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-version
+
+      - name: Build PersonalAgent.app, agentd, agent-execd & RootHide .deb (iphoneos-arm64e)
+        run: python3 scripts/build_ios_app.py --platform device --scheme roothide --require-liquid-glass
+
+      - name: Build Rootless Compatibility .deb (iphoneos-arm64)
+        run: python3 scripts/build_ios_app.py --platform device --scheme rootless --require-liquid-glass
+
+      - name: Upload Build Artifacts (UNVERIFIED ON DEVICE)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: personal-agent-ios26-artifacts
+          path: build/ios-out/
+          if-no-files-found: warn

@@ -1,0 +1,45 @@
+name: Core Build, Security Tests & RootHide Package Verification
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  linux-swift6-verify:
+    name: Swift 6 Core Build, Tests & Package Lint (Ubuntu 24.04)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install SQLite dev headers & Swift 6.0.3
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq libsqlite3-dev libcurl4-openssl-dev libxml2-dev
+          mkdir -p "$HOME/.local/swift"
+          curl -fsSL https://download.swift.org/swift-6.0.3-release/ubuntu2404/swift-6.0.3-RELEASE/swift-6.0.3-RELEASE-ubuntu24.04.tar.gz | tar -xz -C "$HOME/.local/swift" --strip-components=1
+          echo "$HOME/.local/swift/usr/bin" >> "$GITHUB_PATH"
+
+      - name: Build Swift Libraries & Daemons (agentd, agent-execd)
+        run: swift build
+
+      - name: Run All 6 Test Suites (Unit, Integration, Security, Semantics, Recovery, Device Fixtures)
+        run: swift test --verbose
+
+      - name: Smoke Test agentd & agent-execd
+        run: |
+          TMP_STATE=$(mktemp -d)
+          .build/debug/agentd --state-dir "$TMP_STATE" --smoke
+          .build/debug/agent-execd --state-dir "$TMP_STATE" --smoke
+          .build/debug/agentd --state-dir "$TMP_STATE" --probe > "$TMP_STATE/probe.json"
+          python3 -m json.tool "$TMP_STATE/probe.json" >/dev/null
+
+      - name: Build & Statically Verify RootHide + Rootless Debian Package Layouts
+        run: |
+          python3 Packaging/RootHide/package_deb.py --scheme both --output-dir build/ci-packages
+          python3 Packaging/RootHide/verify_package.py build/ci-packages/*.deb

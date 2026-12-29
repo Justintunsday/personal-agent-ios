@@ -1,0 +1,56 @@
+name: PersonalAgentIOS
+options:
+  bundleIdPrefix: com.personalagent
+  deploymentTarget:
+    iOS: "16.1"
+  createIntermediateGroups: true
+packages:
+  PersonalAgentIOS:
+    path: ..
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    MARKETING_VERSION: "0.1.0"
+    CURRENT_PROJECT_VERSION: "1"
+    CODE_SIGNING_ALLOWED: "NO"
+    CODE_SIGNING_REQUIRED: "NO"
+    CODE_SIGN_IDENTITY: ""
+targets:
+  PersonalAgent:
+    type: application
+    platform: iOS
+    deploymentTarget: "16.1"
+    sources:
+      - path: ../App
+    dependencies:
+      - package: PersonalAgentIOS
+        product: PersonalAgentContracts
+      - package: PersonalAgentIOS
+        product: PersonalAgentPlatform
+      - package: PersonalAgentIOS
+        product: PersonalAgentIPC
+    entitlements:
+      path: ../Packaging/Entitlements/PersonalAgent.entitlements
+    info:
+      path: ../App/PersonalAgentApp/Info.plist
+      properties:
+        CFBundleDisplayName: Personal Agent
+        CFBundleName: PersonalAgent
+        CFBundleShortVersionString: "$(MARKETING_VERSION)"
+        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
+        UILaunchScreen: {}
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: false
+        NSLocalNetworkUsageDescription: "用于连接本机非 root agentd 后台服务或用户授权网关。"
+        NSCalendarsUsageDescription: "仅在授权后读取或整理个人日历日程。"
+        NSRemindersUsageDescription: "仅在授权后读取或整理个人提醒事项。"
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.personalagent.ios
+        TARGETED_DEVICE_FAMILY: "1,2"
+        OTHER_SWIFT_FLAGS: "$(inherited) -DPERSONAL_AGENT_IOS26"
+schemes:
+  PersonalAgent:
+    build:
+      targets:
+        PersonalAgent: all

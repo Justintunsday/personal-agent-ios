@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  PersonalAgent.app minimal entitlements (Spec §6.2):
+  The SwiftUI client NEVER holds arbitrary system execution capability.
+  It communicates solely with non-root `agentd` over authenticated IPC.
+-->
+<plist version="1.0">
+<dict>
+	<key>application-identifier</key>
+	<string>com.personalagent.ios</string>
+	<key>keychain-access-groups</key>
+	<array>
+		<string>com.personalagent.ios</string>
+		<string>com.personalagent.shared</string>
+	</array>
+	<key>platform-application</key>
+	<true/>
+	<key>com.apple.private.security.storage.AppBundles</key>
+	<true/>
+	<key>com.apple.private.security.storage.AppDataContainers</key>
+	<true/>
+</dict>
+</plist>

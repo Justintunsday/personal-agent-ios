@@ -1,0 +1,32 @@
+# Existing Repository Analysis & Reuse Matrix
+
+This document records the source-verified baseline of all 6 upstream repositories and 5 non-main branches analyzed before implementing `personal-agent-ios` Phase 0 and Phase 1.
+
+## 1. Audited Commits (Exact Baseline)
+
+| Repository / Branch | Commit SHA | Verified Role in `personal-agent-ios` |
+|---|---|---|
+| `Justintunsday/dots-bridge-client` (`main`) | `97c483c05c0afa5bf3ce4ab6f6a876f36481abe2` | Phase 3 Dot adapter blueprint; immediate reuse of `NoRedirectSessionDelegate`, Keychain (`AfterFirstUnlockThisDeviceOnly`), secret/Bearer log redaction, and `delivery_status != reply_status` semantics. |
+| `Justintunsday/ios-control-bridge` (`main`, v0.13.0) | `518301528fd8bccac779ccf73c4e27bf623ab7fb` | Authoritative `ios-control-bridge.result.v1` JSON contract (`verified=0`, `partial=2`, `unavailable=3`, `error=4`) and 38 operations. **Hardcoded `("16.1.1", "20B101")` gates across 14+ Python/ObjC/Swift files** — cannot be assumed working on iOS 26.6.2 (`23G90`) without new adapters and target verification. |
+| `Justintunsday/ios-control-bridge` (`codex/bridgechat-markdown`, v0.5.0) | `b588a3e2d93b23d340ef44fc990855749eed7ed0` | Primary SwiftUI client reference: zero-dependency CommonMark/GFM `MarkdownDocument` + `MarkdownMessage`, `ComposerView` with 400ms debounced `DraftStore`, `PermissionView`, `MessageViews` (`Equatable`), `SessionsView`, `PlatformAppearance`, and `build.py` + `verify_ios26.py` (`macos-26` / `Xcode_26.2.app`). |
+| `Justintunsday/ios-control-bridge` (`codex/bridgechat-ios26-layout`, v0.4.0) | `e9f09111684ebd3bf3550ab42a015b8008931dda` | Direct predecessor of `codex/bridgechat-markdown`; establishes `#if ..._IOS26` + `#available(iOS 26.0, *)` Liquid Glass modifiers (`safeAreaBar`, `GlassEffectContainer`, `.glassEffect(.regular.interactive(), ...)`, `.buttonStyle(.glassProminent)`, `.buttonStyle(.glass)`). |
+| `Justintunsday/ios-control-bridge` (`codex/direct-ios-settings`) | `9f825c2eca65d08663f174027c36a8c06555390e` | Reusable JSON Schema parameter contracts (`mcp_parameters.py`), zero-dep MCP stdio server (`settings_mcp.py`), plus `voiceover` (`libAccessibility`, fresh-process readback) and `flashlight` (`SBUIFlashlightController`) definitions (all still pending iOS 26 verification). |
+| `Justintunsday/iOSRemoteBridge` (`main`) | `886fc31457d91ef63468f095d73d09bacf2deb18` | Phase 4 visual automation foundation: 24-byte big-endian `IRB1` wire protocol, TLS 1.2+ DER SHA-256 pinning before `IRB_AUTH`, fail-closed lock screen guard, `insert_text` (`<= 1024` UTF-16 code units). **Wi-Fi listener constraint (`nw_interface_type_wifi`)**: does not bind `127.0.0.1`. |
+| `Justintunsday/iOSRemoteBridge` (`codex/device-observation`) | `6e83c04efafd49449853fc1644495cc21c7522fd` | Preferred Phase 4 visual protocol: on-demand ImageIO JPEG, `observation_supported`, `snapshot_revalidation`, `binary_snapshot` (`IRB_BINARY_JPEG=2`), `observation_wait_supported`, `stale_observation` guard, `frontmostBundleID`, and verified `launch_app`. |
+| `Justintunsday/iOSRemoteBridge` (`codex/opencode-mobile-use`) | `d5a4cf067f584ff46c3d05f4f3fba60163400549` | Standalone co-installable mobile-use backend on port `7444`, isolated ObjC class prefixes, strict 14-op allowlist, no continuous H.264/CADisplayLink. |
+| `Justintunsday/opencode-ios` (`main`, 2.6.7-2) | `4b081dc5b43a52ddd2644c0b94b2c1f22485bc8a` | Deterministic pure-Python RootHide `.deb` builder (`deb_archive.py`, `package-roothide.py`, `Architecture: iphoneos-arm64e`, unprefixed layout), Mach-O audit (`port_verify.py`), critical dylib signing finding (must use Apple `codesign`, never `ldid`, on `.dylib`s). Confirmed vPhone 26.6.2 cold start >1 min and TUI ready only (no live model/tool verification recorded yet). |
+| `Justintunsday/nodejs26-ios` (`main`, 26.13.0-2) | `02bc01ea5e2040664b585d0c3dbdf495962a0a19` | Pinned optional runtime (`--single-threaded` mandatory, `libios-posix-compat.dylib` via `DYLD_INSERT_LIBRARIES`, `check_macho.py` rules). **Never a dependency of `agentd`**. |
+| `owngoal-dev/codex` (`main` / `v0.180.0`) | `7304e9bb704f1dff2be2b97004af8ec6e4275f24` | Compiled C Mach-O RootHide launcher (`codex.launcher.c` via `libroot_get_jbroot_prefix()` + `.jbroot` symlink fallback avoiding `#!/bin/sh` failures under `launchd`/non-vroot callers), explicit `container-required=false` entitlement requirement, and **Section 11.5 isolation gap** (`no-sandbox` + `AppBundles` + `AppDataContainers` mean UID 501 is insufficient isolation — unattended Codex execution remains disabled until verified). |
+
+## 2. Key Architectural Findings Applied Directly to Phase 0 & Phase 1
+
+1. **Bootstrap Path Discovery (`Platform/RootHide/BootstrapResolver.swift`)**:
+   - Combines `libroot_get_jbroot_prefix()` (`dlopen`), executable-adjacent `.jbroot` symlink (`realpath`), executable ancestor `.jbroot-<hex>` inspection, and explicit Rootless fallback (`/var/jb`) without hardcoding `/var/jb` in business logic.
+2. **Compiled Non-Root LaunchDaemon Trampoline (`Packaging/TheosLauncher/agentd-launcher.c`)**:
+   - Uses a compiled C Mach-O launcher (rather than `#!/bin/sh`) so RootHide `launchd` invokes a signed Mach-O as `mobile` (UID 501), resolves active `jbroot` via `libroot` / `.jbroot`, normalizes `PATH`/`HOME`/`TMPDIR`/`SSL_CERT_FILE`, and `execv`s `<jbroot>/usr/libexec/personal-agent/agentd`.
+3. **Strict iOS 26 Build & Capability Honesty (`Platform/CapabilityRegistry/CapabilityRegistry.swift`)**:
+   - Because `ios-control-bridge` v0.13.0 hard-gates private adapters to `("16.1.1", "20B101")`, `personal-agent-ios` registers each Phase 1 capability with all 8 independent flags and marks unverified iOS 26 private operations `deviceVerified = false` (`UNAVAILABLE` / `diagnosticOnly`) until verified on vPhone 26.6.2 (`23G90`).
+4. **SwiftUI iOS 26 Liquid Glass + Zero-Dependency Core**:
+   - `App/` adapts BridgeChat v0.5.0's proven Liquid Glass modifiers (`#if PERSONAL_AGENT_IOS26` + `#available(iOS 26.0, *)`), CommonMark/GFM `MarkdownDocument` + `MarkdownMessage`, debounced `DraftStore`, Dynamic Type `AnyLayout`, and confirmation sheet — replacing `OpenCodeAPI` with authenticated `agentd` IPC.
+5. **Reproducible Multi-Scheme Packaging (`Packaging/RootHide/package_roothide.py`)**:
+   - Deterministic pure-Python `.deb` generator supporting RootHide (`iphoneos-arm64e`, unprefixed paths) and Rootless (`iphoneos-arm64`, `/var/jb/...` paths), plus Theos `Makefile` for cross-compiling the C launcher and `verify_package.py` Mach-O/layout validator.

@@ -1,0 +1,27 @@
+.build/
+.swiftpm/
+build/
+DerivedData/
+*.xcodeproj/xcuserdata/
+*.xcworkspace/xcuserdata/
+*.ipa
+*.deb
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal
+.DS_Store
+__pycache__/
+*.pyc
+.pytest_cache/
+.env
+*.pem
+*.key
+*.p12
+*.mobileprovision
+# Never commit real device secrets, private logs, or raw screenshots (Spec §27.5)
+Evidence/private/
+Evidence/raw-screenshots/
+*.secret

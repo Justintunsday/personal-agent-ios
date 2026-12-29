@@ -1,0 +1,34 @@
+{
+  "$comment": "Device Verification Record Template (Architecture Spec §28). Fill ONLY from real vPhone or physical iPhone runs via dpkg -i. Never populate VPHONE_VERIFIED or DEVICE_VERIFIED from host/CI/fixture tests.",
+  "schema": "personal-agent-ios.device-evidence.v1",
+  "records": [
+    {
+      "testDate": "YYYY-MM-DDTHH:MM:SSZ",
+      "deviceModel": "vPhone (replace with sysctl hw.machine)",
+      "deviceKind": "vphone",
+      "iosVersion": "26.6.2",
+      "iosBuild": "23G90 (verify at runtime)",
+      "jailbreakEnvironment": "RootHide",
+      "bootstrapType": "roothide",
+      "packageVersion": "0.1.0-phase1",
+      "sourceCommit": "<git rev-parse HEAD>",
+      "artifactSHA256": "<sha256 of installed .deb>",
+      "executionUID": 501,
+      "requiredPermissions": [
+        "non-root mobile LaunchDaemon",
+        "authenticated local IPC"
+      ],
+      "operationTested": "phase0.probe + device.info",
+      "expectedResult": "Bootstrap root resolved via libroot/.jbroot, SQLite WAL active, non-root agentd IPC authenticated, device.info verified",
+      "actualResult": "<PENDING REAL VPHONE EXECUTION>",
+      "readbackResult": "<PENDING REAL VPHONE EXECUTION>",
+      "originalStateRestored": true,
+      "systemCrashOccurred": false,
+      "safeModeTriggered": false,
+      "unverifiedBoundaries": [
+        "vPhone cannot verify physical screen backlight luminance, physical speaker output, real battery drain, or thermal throttling"
+      ],
+      "status": "PLANNED"
+    }
+  ]
+}
