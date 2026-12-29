@@ -23,7 +23,7 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 BUNDLE_ID = "com.personalagent.ios"
-VERSION = "0.1.0"
+VERSION = "0.4.0"
 BUILD_NUMBER = "1"
 MIN_IOS = "16.1"
 
@@ -126,22 +126,91 @@ def main() -> None:
     if modern:
         common_flags += ["-D", "PERSONAL_AGENT_IOS26"]
 
-    # 1. Compile PersonalAgent.app (App + Contracts + Platform + IPC)
+    mod_dir = work / "modules"
+    mod_dir.mkdir(parents=True)
+
+    def compile_static_module(name: str, sources: list[Path], extra_flags: list[str] | None = None) -> None:
+        lib_path = mod_dir / f"lib{name}.a"
+        mod_path = mod_dir / f"{name}.swiftmodule"
+        cmd = [
+            *common_flags,
+            "-module-name", name,
+            "-emit-library", "-static",
+            "-emit-module",
+            "-emit-module-path", str(mod_path),
+            "-I", str(mod_dir),
+            *(extra_flags or []),
+            *[str(p) for p in sources],
+            "-o", str(lib_path),
+        ]
+        run(cmd)
+
+    # 0. Compile shared Swift modules in exact Package.swift dependency order
+    compile_static_module("PersonalAgentContracts", collect_swift_files("Contracts"))
+    compile_static_module("PersonalAgentPlatform", collect_swift_files("Platform"))
+    compile_static_module("PersonalAgentAdapters", collect_swift_files("Adapters"))
+    compile_static_module("PersonalAgentCore", collect_swift_files("AgentCore"))
+    compile_static_module("PersonalAgentIPC", collect_swift_files("Services/IPC"))
+    compile_static_module("PersonalAgentNotifications", collect_swift_files("Services/NotificationService"))
+    compile_static_module("PersonalAgentMarkdown", collect_swift_files("App/MarkdownCore"))
+
+    # 1. Compile PersonalAgent.app (App views excluding App/MarkdownCore which is built as PersonalAgentMarkdown)
     app_bundle = work / "PersonalAgent.app"
     app_bundle.mkdir(parents=True)
     (app_bundle / "Info.plist").write_bytes(plistlib.dumps(app_info_plist(simulator, ver), sort_keys=False))
-    app_sources = collect_swift_files("Contracts", "Platform", "Adapters", "AgentCore", "Services/IPC", "App")
+    markdown_core_dir = (ROOT / "App/MarkdownCore").resolve()
+    app_sources = [p for p in collect_swift_files("App") if markdown_core_dir not in p.resolve().parents]
     app_exe = app_bundle / "PersonalAgent"
-    run([*common_flags, "-module-name", "PersonalAgent", "-lsqlite3", *[str(p) for p in app_sources], "-o", str(app_exe)])
+    run([
+        *common_flags,
+        "-module-name", "PersonalAgent",
+        "-I", str(mod_dir),
+        "-L", str(mod_dir),
+        *[str(p) for p in app_sources],
+        "-lPersonalAgentIPC",
+        "-lPersonalAgentCore",
+        "-lPersonalAgentAdapters",
+        "-lPersonalAgentPlatform",
+        "-lPersonalAgentContracts",
+        "-lPersonalAgentMarkdown",
+        "-lsqlite3",
+        "-o", str(app_exe),
+    ])
     app_exe.chmod(0o755)
 
     # 2. Compile non-root Swift daemons (agentd, agent-execd) for device
     if not simulator:
-        daemon_shared = collect_swift_files("Contracts", "Platform", "Adapters", "AgentCore", "Services/IPC", "Services/NotificationService")
         agentd_exe = work / "agentd"
-        run([*common_flags, "-module-name", "agentd", "-lsqlite3", *[str(p) for p in daemon_shared], str(ROOT / "Services/AgentDaemon/main.swift"), "-o", str(agentd_exe)])
+        run([
+            *common_flags,
+            "-module-name", "agentd",
+            "-I", str(mod_dir),
+            "-L", str(mod_dir),
+            str(ROOT / "Services/AgentDaemon/main.swift"),
+            "-lPersonalAgentNotifications",
+            "-lPersonalAgentIPC",
+            "-lPersonalAgentCore",
+            "-lPersonalAgentAdapters",
+            "-lPersonalAgentPlatform",
+            "-lPersonalAgentContracts",
+            "-lsqlite3",
+            "-o", str(agentd_exe),
+        ])
         execd_exe = work / "agent-execd"
-        run([*common_flags, "-module-name", "agent_execd", "-lsqlite3", *[str(p) for p in daemon_shared], str(ROOT / "Services/ExecutionBroker/main.swift"), "-o", str(execd_exe)])
+        run([
+            *common_flags,
+            "-module-name", "agent_execd",
+            "-I", str(mod_dir),
+            "-L", str(mod_dir),
+            str(ROOT / "Services/ExecutionBroker/main.swift"),
+            "-lPersonalAgentIPC",
+            "-lPersonalAgentCore",
+            "-lPersonalAgentAdapters",
+            "-lPersonalAgentPlatform",
+            "-lPersonalAgentContracts",
+            "-lsqlite3",
+            "-o", str(execd_exe),
+        ])
 
         # 3. Compile C Mach-O launchers (RootHide dynamic libroot vs Rootless /var/jb)
         static_prefix = "/var/jb" if args.scheme == "rootless" else ""
@@ -188,7 +257,7 @@ def main() -> None:
         run([
             sys.executable, str(ROOT / "Packaging/RootHide/package_deb.py"),
             "--scheme", args.scheme,
-            "--version", f"{VERSION}-phase1",
+            "--version", f"{VERSION}-phase4",
             "--binaries-dir", str(work),
             "--output-dir", str(deb_out),
         ])

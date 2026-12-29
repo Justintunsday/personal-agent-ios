@@ -112,6 +112,9 @@ public actor SQLiteStore {
         if currentVersion < 2 {
             try runMigrationV2(db: db)
         }
+        if currentVersion < 3 {
+            try runMigrationV3(db: db)
+        }
     }
 
     private static func runMigrationV1(db: OpaquePointer) throws {
@@ -364,6 +367,27 @@ public actor SQLiteStore {
                 CREATE INDEX IF NOT EXISTS idx_objrefs_conv_updated ON conversation_object_refs(conversation_id, updated_at DESC);
 
                 INSERT INTO schema_migrations(version, applied_at) VALUES (2, '\(Self.isoString(Date()))');
+            """)
+            try execRaw(db: db, sql: "COMMIT;")
+        } catch {
+            try? execRaw(db: db, sql: "ROLLBACK;")
+            throw StorageError.migrationFailed(String(describing: error))
+        }
+    }
+
+    private static func runMigrationV3(db: OpaquePointer) throws {
+        do {
+            try execRaw(db: db, sql: "BEGIN IMMEDIATE;")
+            try execRaw(db: db, sql: """
+                CREATE TABLE IF NOT EXISTS dot_consumer_cursors (
+                    consumer_id TEXT NOT NULL,
+                    channel TEXT NOT NULL,
+                    last_acked_sequence INTEGER NOT NULL DEFAULT 0,
+                    updated_at TEXT NOT NULL,
+                    PRIMARY KEY (consumer_id, channel)
+                );
+
+                INSERT INTO schema_migrations(version, applied_at) VALUES (3, '\(Self.isoString(Date()))');
             """)
             try execRaw(db: db, sql: "COMMIT;")
         } catch {
@@ -1244,7 +1268,7 @@ public actor SQLiteStore {
         }
     }
 
-    // MARK: - Inbox / Outbox & Telemetry
+    // MARK: - Inbox / Outbox / ExternalRuns / Dot Cursors & Telemetry (Spec §12.2, §20.4, §20.5)
 
     /// Transactional external inbox deduplication (Spec §16.3, §20.5). Returns true only on first unseen message.
     public func recordInboxIfUnseen(_ record: InboxRecord) throws -> Bool {
@@ -1263,6 +1287,187 @@ public actor SQLiteStore {
             bindText(stmt, 8, Self.isoString(record.receivedAt))
         }
         return sqlite3_changes(db) > 0
+    }
+
+    /// Spec §20.5 Step 5: Atomically commits Inbox dedup record + optional TaskEvent + optional Message in ONE SQLite transaction
+    /// so caller NEVER ACKs the remote bridge before local durability is guaranteed!
+    public func commitExternalInboxAtomically(
+        inbox: InboxRecord,
+        taskEvent: TaskEventRecord? = nil,
+        pushMessage: MessageRecord? = nil
+    ) throws -> Bool {
+        guard let db else { throw StorageError.openFailed("Database closed") }
+        try Self.execRaw(db: db, sql: "BEGIN IMMEDIATE;")
+        do {
+            let inserted = try recordInboxIfUnseen(inbox)
+            guard inserted else {
+                try Self.execRaw(db: db, sql: "COMMIT;")
+                return false
+            }
+            if let taskEvent {
+                try appendTaskEvent(taskEvent)
+            }
+            if let pushMessage {
+                try upsertMessage(pushMessage)
+                try runStatement("UPDATE conversations SET updated_at = ? WHERE id = ?;") { stmt in
+                    bindText(stmt, 1, Self.isoString(pushMessage.updatedAt))
+                    bindText(stmt, 2, pushMessage.conversationID)
+                }
+            }
+            try Self.execRaw(db: db, sql: "COMMIT;")
+            return true
+        } catch {
+            try? Self.execRaw(db: db, sql: "ROLLBACK;")
+            throw error
+        }
+    }
+
+    public func upsertOutbox(_ record: OutboxRecord) throws {
+        try runStatement("""
+            INSERT INTO outbox (id, task_id, target_service, idempotency_key, payload_json, status, remote_request_id, attempt_count, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(target_service, idempotency_key) DO UPDATE SET
+                status = excluded.status,
+                remote_request_id = COALESCE(excluded.remote_request_id, outbox.remote_request_id),
+                attempt_count = excluded.attempt_count,
+                updated_at = excluded.updated_at;
+        """) { stmt in
+            bindText(stmt, 1, record.id)
+            bindText(stmt, 2, record.taskID)
+            bindText(stmt, 3, record.targetService)
+            bindText(stmt, 4, record.idempotencyKey)
+            bindText(stmt, 5, record.payloadJSON)
+            bindText(stmt, 6, record.status)
+            bindOptionalText(stmt, 7, record.remoteRequestID)
+            sqlite3_bind_int(stmt, 8, Int32(record.attemptCount))
+            bindText(stmt, 9, Self.isoString(record.createdAt))
+            bindText(stmt, 10, Self.isoString(record.updatedAt))
+        }
+    }
+
+    public func getOutbox(targetService: String, idempotencyKey: String) throws -> OutboxRecord? {
+        try queryRows("""
+            SELECT id, task_id, target_service, idempotency_key, payload_json, status, remote_request_id, attempt_count, created_at, updated_at
+            FROM outbox WHERE target_service = ? AND idempotency_key = ? LIMIT 1;
+        """, bind: { stmt in
+            bindText(stmt, 1, targetService)
+            bindText(stmt, 2, idempotencyKey)
+        }, map: decodeOutboxRow).first
+    }
+
+    public func listPendingOutbox(targetService: String = "dot") throws -> [OutboxRecord] {
+        try queryRows("""
+            SELECT id, task_id, target_service, idempotency_key, payload_json, status, remote_request_id, attempt_count, created_at, updated_at
+            FROM outbox WHERE target_service = ? AND status IN ('pending', 'retry_pending', 'unknown_network')
+            ORDER BY created_at ASC;
+        """, bind: { bindText($0, 1, targetService) }, map: decodeOutboxRow)
+    }
+
+    public func upsertExternalRun(_ run: ExternalRunRecord) throws {
+        try runStatement("""
+            INSERT INTO external_runs (id, task_id, executor, external_session_id, external_thread_id, external_turn_id, external_request_id, delivery_status, reply_status, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+            ON CONFLICT(id) DO UPDATE SET
+                external_session_id = COALESCE(excluded.external_session_id, external_runs.external_session_id),
+                external_thread_id = COALESCE(excluded.external_thread_id, external_runs.external_thread_id),
+                external_turn_id = COALESCE(excluded.external_turn_id, external_runs.external_turn_id),
+                external_request_id = COALESCE(excluded.external_request_id, external_runs.external_request_id),
+                delivery_status = COALESCE(excluded.delivery_status, external_runs.delivery_status),
+                reply_status = COALESCE(excluded.reply_status, external_runs.reply_status),
+                updated_at = excluded.updated_at;
+        """) { stmt in
+            bindText(stmt, 1, run.id)
+            bindText(stmt, 2, run.taskID)
+            bindText(stmt, 3, run.executor.rawValue)
+            bindOptionalText(stmt, 4, run.externalSessionID)
+            bindOptionalText(stmt, 5, run.externalThreadID)
+            bindOptionalText(stmt, 6, run.externalTurnID)
+            bindOptionalText(stmt, 7, run.externalRequestID)
+            bindOptionalText(stmt, 8, run.deliveryStatus)
+            bindOptionalText(stmt, 9, run.replyStatus)
+            bindText(stmt, 10, Self.isoString(run.createdAt))
+            bindText(stmt, 11, Self.isoString(run.updatedAt))
+        }
+    }
+
+    public func getExternalRun(byTaskID taskID: String) throws -> ExternalRunRecord? {
+        try queryRows("""
+            SELECT id, task_id, executor, external_session_id, external_thread_id, external_turn_id, external_request_id, delivery_status, reply_status, created_at, updated_at
+            FROM external_runs WHERE task_id = ? ORDER BY updated_at DESC LIMIT 1;
+        """, bind: { bindText($0, 1, taskID) }, map: decodeExternalRunRow).first
+    }
+
+    public func getExternalRun(byRemoteRequestID requestID: String) throws -> ExternalRunRecord? {
+        try queryRows("""
+            SELECT id, task_id, executor, external_session_id, external_thread_id, external_turn_id, external_request_id, delivery_status, reply_status, created_at, updated_at
+            FROM external_runs WHERE external_request_id = ? LIMIT 1;
+        """, bind: { bindText($0, 1, requestID) }, map: decodeExternalRunRow).first
+    }
+
+    public func listWaitingExternalRuns(executor: ExecutorKind = .dot) throws -> [ExternalRunRecord] {
+        try queryRows("""
+            SELECT r.id, r.task_id, r.executor, r.external_session_id, r.external_thread_id, r.external_turn_id, r.external_request_id, r.delivery_status, r.reply_status, r.created_at, r.updated_at
+            FROM external_runs r
+            JOIN tasks t ON t.id = r.task_id
+            WHERE r.executor = ? AND t.state IN ('WaitingExternal', 'Running', 'Unknown')
+            ORDER BY r.updated_at ASC;
+        """, bind: { bindText($0, 1, executor.rawValue) }, map: decodeExternalRunRow)
+    }
+
+    public func getDotConsumerCursor(consumerID: String, channel: String) throws -> Int {
+        let rows: [Int] = try queryRows("""
+            SELECT last_acked_sequence FROM dot_consumer_cursors WHERE consumer_id = ? AND channel = ?;
+        """, bind: { stmt in
+            bindText(stmt, 1, consumerID)
+            bindText(stmt, 2, channel)
+        }, map: { Int(sqlite3_column_int($0, 0)) })
+        return rows.first ?? 0
+    }
+
+    public func saveDotConsumerCursor(consumerID: String, channel: String, sequence: Int) throws {
+        try runStatement("""
+            INSERT INTO dot_consumer_cursors (consumer_id, channel, last_acked_sequence, updated_at)
+            VALUES (?, ?, ?, ?)
+            ON CONFLICT(consumer_id, channel) DO UPDATE SET
+                last_acked_sequence = MAX(dot_consumer_cursors.last_acked_sequence, excluded.last_acked_sequence),
+                updated_at = excluded.updated_at;
+        """) { stmt in
+            bindText(stmt, 1, consumerID)
+            bindText(stmt, 2, channel)
+            sqlite3_bind_int(stmt, 3, Int32(sequence))
+            bindText(stmt, 4, Self.isoString(Date()))
+        }
+    }
+
+    private func decodeOutboxRow(_ stmt: OpaquePointer) -> OutboxRecord {
+        OutboxRecord(
+            id: colText(stmt, 0),
+            taskID: colText(stmt, 1),
+            targetService: colText(stmt, 2),
+            idempotencyKey: colText(stmt, 3),
+            payloadJSON: colText(stmt, 4),
+            status: colText(stmt, 5),
+            remoteRequestID: colOptionalText(stmt, 6),
+            attemptCount: Int(sqlite3_column_int(stmt, 7)),
+            createdAt: Self.parseISO(colText(stmt, 8)),
+            updatedAt: Self.parseISO(colText(stmt, 9))
+        )
+    }
+
+    private func decodeExternalRunRow(_ stmt: OpaquePointer) -> ExternalRunRecord {
+        ExternalRunRecord(
+            id: colText(stmt, 0),
+            taskID: colText(stmt, 1),
+            executor: ExecutorKind(rawValue: colText(stmt, 2)) ?? .dot,
+            externalSessionID: colOptionalText(stmt, 3),
+            externalThreadID: colOptionalText(stmt, 4),
+            externalTurnID: colOptionalText(stmt, 5),
+            externalRequestID: colOptionalText(stmt, 6),
+            deliveryStatus: colOptionalText(stmt, 7),
+            replyStatus: colOptionalText(stmt, 8),
+            createdAt: Self.parseISO(colText(stmt, 9)),
+            updatedAt: Self.parseISO(colText(stmt, 10))
+        )
     }
 
     public func saveTelemetryTrace(_ trace: TelemetryTrace) throws {

@@ -23,6 +23,10 @@ public actor AgentOrchestrator {
     public let summarizer: ConversationSummarizer
     public let unknownReconciler: UnknownReconciler
     public let preAuthRunner: PreAuthorizationRuleRunner
+    public let dotCoordinator: DotSyncCoordinator
+    public let visualGuard: VisualObservationGuard
+    public let openCodeSupervisor: OpenCodeSupervisor
+    public let restrictedMCPProxy: RestrictedMCPProxy
 
     public let daemonGenerationID: String
     public let ipcTransportLabel: String
@@ -49,7 +53,8 @@ public actor AgentOrchestrator {
         daemonGenerationID: String,
         ipcTransportLabel: String = "protected_unix_domain_socket",
         flashClient: (any FlashModelClientProtocol)? = nil,
-        flashAPIKeyProvider: @escaping @Sendable () -> String? = { ProcessInfo.processInfo.environment["FLASH_API_KEY"] }
+        flashAPIKeyProvider: @escaping @Sendable () -> String? = { ProcessInfo.processInfo.environment["FLASH_API_KEY"] },
+        openCodeConfig: OpenCodeSupervisorConfig = OpenCodeSupervisorConfig()
     ) {
         self.store = store
         self.eventBus = eventBus
@@ -87,6 +92,21 @@ public actor AgentOrchestrator {
             capabilityRegistry: capabilityRegistry,
             store: store
         )
+        self.dotCoordinator = DotSyncCoordinator(
+            store: store,
+            scheduler: scheduler,
+            policyEngine: policyEngine,
+            replyCoordinator: replyCoordinator,
+            eventBus: eventBus
+        )
+        self.visualGuard = VisualObservationGuard(policyEngine: policyEngine, store: store)
+        self.openCodeSupervisor = OpenCodeSupervisor(config: openCodeConfig)
+        self.restrictedMCPProxy = RestrictedMCPProxy(
+            policyEngine: policyEngine,
+            capabilityRegistry: capabilityRegistry,
+            broker: brokerEngine,
+            store: store
+        )
         self.daemonGenerationID = daemonGenerationID
         self.ipcTransportLabel = ipcTransportLabel
         self.flashClient = flashClient
@@ -98,6 +118,14 @@ public actor AgentOrchestrator {
         if let apiKeyProvider {
             self.flashAPIKeyProvider = apiKeyProvider
         }
+    }
+
+    public func configureDot(client: (any DotsBridgeClientProtocol)?, apiKeyProvider: (@Sendable () -> String?)? = nil) async {
+        await dotCoordinator.configure(client: client, apiKeyProvider: apiKeyProvider)
+    }
+
+    public func syncDotInbox(now: Date = Date()) async throws -> DotSyncCycleSummary {
+        try await dotCoordinator.syncOnce(now: now)
     }
 
     // MARK: - 1. SubmitMessage (Spec §6.5, §10.1, §10.2)
@@ -171,9 +199,36 @@ public actor AgentOrchestrator {
             message: persistedUserMsg
         )
 
-        // Acquire per-conversation generation slot (Spec §15.3)
+        // Acquire per-conversation generation slot (Spec §15.3) and release deterministically before returning
         try await scheduler.acquireConversationSlot(conversationID)
-        defer { Task { await scheduler.releaseConversationSlot(conversationID) } }
+        do {
+            let response = try await executeWithinConversationSlot(
+                request: request,
+                trimmed: trimmed,
+                conversationID: conversationID,
+                persistedUserMsg: persistedUserMsg,
+                allowDiagnosticUnverified: allowDiagnosticUnverified,
+                trace: trace,
+                elapsedMs: elapsedMs
+            )
+            await scheduler.releaseConversationSlot(conversationID)
+            return response
+        } catch {
+            await scheduler.releaseConversationSlot(conversationID)
+            throw error
+        }
+    }
+
+    private func executeWithinConversationSlot(
+        request: SubmitMessageRequest,
+        trimmed: String,
+        conversationID: String,
+        persistedUserMsg: MessageRecord,
+        allowDiagnosticUnverified: Bool,
+        trace initialTrace: TelemetryTrace,
+        elapsedMs: () -> Double
+    ) async throws -> SubmitMessageResponse {
+        var trace = initialTrace
 
         // Create authoritative Task record
         let task = try await scheduler.createTask(TaskRecord(
@@ -185,16 +240,16 @@ public actor AgentOrchestrator {
             state: .received,
             executor: .flash
         ))
-        _ = try await scheduler.transition(taskID: task.id, to: .planning)
+        let planningTask = try await scheduler.transition(taskID: task.id, to: .planning)
 
-        // Enforce explicit routing preferences that target disabled Phase 3-5 executors honestly (Spec §22.3, §26)
+        // Phase 3: Explicit Dot long-running task routing (never blocks ordinary Flash chat!)
         if request.preferences.preferDot {
-            return try await finalizePhaseDisabledExecutor(
+            return try await submitToDotAsync(
                 conversationID: conversationID,
                 userMessage: persistedUserMsg,
-                taskID: task.id,
-                executorName: "OpenAI Dot (dots-bridge)",
-                detail: "Dot 长期后台任务集成将在 Phase 3 开放。当前阶段保持普通对话与本地操作完全独立可用。",
+                task: planningTask,
+                promptText: trimmed,
+                localOnly: request.preferences.localOnly,
                 trace: &trace,
                 elapsedMs: elapsedMs
             )
@@ -596,15 +651,26 @@ public actor AgentOrchestrator {
             )
 
         case .delegate, .continueTask:
+            if decision.delegateTarget == .dot, await dotCoordinator.isConfigured() {
+                return try await submitToDotAsync(
+                    conversationID: conversationID,
+                    userMessage: persistedUserMsg,
+                    task: planningTask,
+                    promptText: decision.delegateSummary ?? trimmed,
+                    localOnly: request.preferences.localOnly,
+                    trace: &trace,
+                    elapsedMs: elapsedMs
+                )
+            }
             let targetDesc = decision.delegateTarget?.rawValue ?? decision.kind.rawValue
-            let updatedTask = try await scheduler.transition(taskID: task.id, to: .needClarification, summary: "专业执行器将在 Phase 3–5 按阶段启用")
+            let updatedTask = try await scheduler.transition(taskID: task.id, to: .needClarification, summary: "专业执行器尚未配置或将在后续阶段在设备验收")
             let attr = ExecutionAttribution(reasoningModel: flashResult.modelID, reasoningLocation: .remoteCloud, executionLocation: .localDevice, verificationStatus: .unavailable)
             let final = try await replyCoordinator.finalizeReply(
                 conversationID: conversationID,
                 taskID: task.id,
                 initiatingMessageID: persistedUserMsg.id,
                 source: .localSystem,
-                content: "该请求涉及专业执行器 \(targetDesc)（Dot / OpenCode / Codex / Visual Bridge），计划在 Phase 3–5 按阶段启用。当前 Phase 2 已开放本机 L2 多步工作流、日程/提醒/闹钟受控读写与只读授权文件访问。",
+                content: "该请求涉及专业执行器 \(targetDesc)（当前未配置远端服务或需设备隔离验收）。",
                 attribution: attr
             )
             trace.outcomeStatus = "deferred_to_later_phase"
@@ -1204,6 +1270,8 @@ public actor AgentOrchestrator {
         let traces = (try? await store.recentTelemetryTraces(limit: 20)) ?? []
         let journalMode = (try? await store.currentJournalMode()) ?? "unknown"
 
+        let openCodeActive = await openCodeSupervisor.activeProcessCount
+
         return DiagnosticsSnapshot(
             environment: env,
             activeTasksCount: activeTasks.count,
@@ -1212,12 +1280,135 @@ public actor AgentOrchestrator {
             capabilitiesExecutable: executableCount,
             flashConfigured: flashClient != nil,
             flashProviderID: flashClient?.config.providerID,
-            openCodeRunningProcesses: openCodeBoundary.activeProcessCount,
+            openCodeRunningProcesses: openCodeActive,
             codexRunningProcesses: codexBoundary.activeProcessCount,
             recentTraces: traces,
             sqliteJournalMode: journalMode,
             memoryResidentBytes: RuntimeHealthChecker.currentResidentMemoryBytes()
         )
+    }
+
+    private func submitToDotAsync(
+        conversationID: String,
+        userMessage: MessageRecord,
+        task: TaskRecord,
+        promptText: String,
+        localOnly: Bool,
+        trace: inout TelemetryTrace,
+        elapsedMs: () -> Double
+    ) async throws -> SubmitMessageResponse {
+        guard await dotCoordinator.isConfigured() else {
+            return try await finalizePhaseDisabledExecutor(
+                conversationID: conversationID,
+                userMessage: userMessage,
+                taskID: task.id,
+                executorName: "Dot",
+                detail: "尚未配置 dots-bridge 服务地址与 API Key，无法外发异步长任务。",
+                trace: &trace,
+                elapsedMs: elapsedMs
+            )
+        }
+
+        var updated = task
+        updated.executor = .dot
+        updated.updatedAt = Date()
+        try await store.upsertTask(updated)
+
+        do {
+            let outcome = try await dotCoordinator.submitLongRunningTask(
+                taskID: task.id,
+                conversationID: conversationID,
+                initiatingMessageID: userMessage.id,
+                promptText: promptText,
+                requestedCategories: [.ordinaryMessage, .minimalContext],
+                localOnlyRequested: localOnly
+            )
+            trace.executorUsed = "dot"
+            trace.outcomeStatus = outcome.task.state.rawValue
+            trace.t10UIPresentedMs = elapsedMs()
+            try? await store.saveTelemetryTrace(trace)
+            return SubmitMessageResponse(
+                conversationID: conversationID,
+                userMessage: userMessage,
+                assistantMessage: nil,
+                task: outcome.task,
+                trace: trace
+            )
+        } catch let ipcErr as IPCErrorPayload {
+            if let currentTask = try await store.getTask(id: task.id), currentTask.state == .unknown {
+                // Spec §20.4 Step 7: Keep final_response uncommitted so reconciliation/late reply can complete it
+                trace.executorUsed = "dot"
+                trace.outcomeStatus = "dot_unknown_network"
+                trace.t10UIPresentedMs = elapsedMs()
+                try? await store.saveTelemetryTrace(trace)
+                return SubmitMessageResponse(
+                    conversationID: conversationID,
+                    userMessage: userMessage,
+                    assistantMessage: nil,
+                    task: currentTask,
+                    trace: trace
+                )
+            }
+            let failedTask = try await scheduler.transition(
+                taskID: task.id,
+                to: .failed,
+                errorReason: ipcErr.code
+            )
+            let attr = ExecutionAttribution(
+                reasoningLocation: .localDevice,
+                executionLocation: .localDevice,
+                verificationStatus: .unavailable
+            )
+            let final = try await replyCoordinator.finalizeReply(
+                conversationID: conversationID,
+                taskID: task.id,
+                initiatingMessageID: userMessage.id,
+                source: .localSystem,
+                content: ipcErr.message,
+                attribution: attr
+            )
+            trace.executorUsed = "dot"
+            trace.outcomeStatus = "dot_blocked_\(ipcErr.code)"
+            trace.t10UIPresentedMs = elapsedMs()
+            try? await store.saveTelemetryTrace(trace)
+            return SubmitMessageResponse(
+                conversationID: conversationID,
+                userMessage: userMessage,
+                assistantMessage: final.message,
+                task: failedTask,
+                trace: trace
+            )
+        } catch {
+            let failedTask = try await scheduler.transition(
+                taskID: task.id,
+                to: .failed,
+                errorReason: "dot_bridge_error"
+            )
+            let attr = ExecutionAttribution(
+                reasoningLocation: .localDevice,
+                executionLocation: .localDevice,
+                verificationStatus: .failed
+            )
+            let final = try await replyCoordinator.finalizeReply(
+                conversationID: conversationID,
+                taskID: task.id,
+                initiatingMessageID: userMessage.id,
+                source: .localSystem,
+                content: "提交至 dots-bridge 失败：\(error.localizedDescription)",
+                attribution: attr
+            )
+            trace.executorUsed = "dot"
+            trace.outcomeStatus = "dot_bridge_error"
+            trace.t10UIPresentedMs = elapsedMs()
+            try? await store.saveTelemetryTrace(trace)
+            return SubmitMessageResponse(
+                conversationID: conversationID,
+                userMessage: userMessage,
+                assistantMessage: final.message,
+                task: failedTask,
+                trace: trace
+            )
+        }
     }
 
     private func finalizePhaseDisabledExecutor(
