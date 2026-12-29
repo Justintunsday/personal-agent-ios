@@ -364,7 +364,8 @@ public final class AgentAppStore: ObservableObject {
     }
 
     private func defaultStateDirectory() -> URL {
-        FileManager.default.homeDirectoryForCurrentUser
+        let homePath = ProcessInfo.processInfo.environment["HOME"].flatMap { $0.isEmpty ? nil : $0 } ?? NSHomeDirectory()
+        return URL(fileURLWithPath: homePath, isDirectory: true)
             .appendingPathComponent("Library/Application Support/PersonalAgent", isDirectory: true)
     }
 }

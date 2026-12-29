@@ -213,7 +213,8 @@ struct AgentDaemonMain {
         if let env = ProcessInfo.processInfo.environment["PERSONAL_AGENT_STATE_DIR"], !env.isEmpty {
             return URL(fileURLWithPath: env)
         }
-        return FileManager.default.homeDirectoryForCurrentUser
+        let homePath = ProcessInfo.processInfo.environment["HOME"].flatMap { $0.isEmpty ? nil : $0 } ?? NSHomeDirectory()
+        return URL(fileURLWithPath: homePath, isDirectory: true)
             .appendingPathComponent("Library/Application Support/PersonalAgent")
     }
 }

@@ -1018,25 +1018,47 @@ public actor SQLiteStore {
     }
 
     public func saveProviderAuthorization(_ auth: ProviderDataAuthorization) throws {
+        guard let db else { throw StorageError.openFailed("Database closed") }
         let json = try encodeJSON(auth)
-        try runStatement("""
-            INSERT INTO provider_authorizations (id, provider_id, model_id, payload_json, revoked_at, granted_at)
-            VALUES (?, ?, ?, ?, ?, ?)
-            ON CONFLICT(id) DO UPDATE SET payload_json = excluded.payload_json, revoked_at = excluded.revoked_at;
-        """) { stmt in
-            bindText(stmt, 1, auth.id)
-            bindText(stmt, 2, auth.providerID)
-            bindText(stmt, 3, auth.modelID)
-            bindText(stmt, 4, json)
-            bindOptionalText(stmt, 5, auth.revokedAt.map(Self.isoString))
-            bindText(stmt, 6, Self.isoString(auth.grantedAt))
+        try Self.execRaw(db: db, sql: "BEGIN IMMEDIATE;")
+        do {
+            if auth.revokedAt == nil {
+                // Supersede any older active grant for the exact same (provider_id, model_id)
+                // so updated category scopes take effect deterministically even within the same second.
+                try runStatement("""
+                    UPDATE provider_authorizations
+                    SET revoked_at = ?
+                    WHERE provider_id = ? AND model_id = ? AND id != ? AND revoked_at IS NULL;
+                """) { stmt in
+                    bindText(stmt, 1, Self.isoString(Date()))
+                    bindText(stmt, 2, auth.providerID)
+                    bindText(stmt, 3, auth.modelID)
+                    bindText(stmt, 4, auth.id)
+                }
+            }
+            try runStatement("""
+                INSERT INTO provider_authorizations (id, provider_id, model_id, payload_json, revoked_at, granted_at)
+                VALUES (?, ?, ?, ?, ?, ?)
+                ON CONFLICT(id) DO UPDATE SET payload_json = excluded.payload_json, revoked_at = excluded.revoked_at;
+            """) { stmt in
+                bindText(stmt, 1, auth.id)
+                bindText(stmt, 2, auth.providerID)
+                bindText(stmt, 3, auth.modelID)
+                bindText(stmt, 4, json)
+                bindOptionalText(stmt, 5, auth.revokedAt.map(Self.isoString))
+                bindText(stmt, 6, Self.isoString(auth.grantedAt))
+            }
+            try Self.execRaw(db: db, sql: "COMMIT;")
+        } catch {
+            try? Self.execRaw(db: db, sql: "ROLLBACK;")
+            throw error
         }
     }
 
     public func listProviderAuthorizations(activeOnly: Bool = true) throws -> [ProviderDataAuthorization] {
         let sql = activeOnly
-            ? "SELECT payload_json FROM provider_authorizations WHERE revoked_at IS NULL ORDER BY granted_at DESC;"
-            : "SELECT payload_json FROM provider_authorizations ORDER BY granted_at DESC;"
+            ? "SELECT payload_json FROM provider_authorizations WHERE revoked_at IS NULL ORDER BY granted_at DESC, rowid DESC;"
+            : "SELECT payload_json FROM provider_authorizations ORDER BY granted_at DESC, rowid DESC;"
         return try queryRows(sql, bind: { _ in }) { stmt in
             try decodeJSON(ProviderDataAuthorization.self, from: colText(stmt, 0))
         }
