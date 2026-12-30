@@ -48,3 +48,32 @@ jobs:
         run: |
           python3 scripts/privacy_and_repo_audit.py
           python3 -m unittest discover -s Tests/Fixtures -v
+
+      - name: Checkout Control API for host contracts
+        uses: actions/checkout@v4
+        with:
+          repository: Justintunsday/ios-control-bridge
+          ref: bb8c7688de15ca2c1704bd9e0a7b1b5806c7411d
+          path: .build/peers/ios-control-bridge
+          persist-credentials: false
+      - name: Checkout Remote Bridge for host contracts
+        uses: actions/checkout@v4
+        with:
+          repository: Justintunsday/iOSRemoteBridge
+          ref: e23e7b98c99976a3793c40cc2e96dbe8f9bb411d
+          path: .build/peers/iOSRemoteBridge
+          persist-credentials: false
+      - name: Checkout OpenCode launcher for host contracts
+        uses: actions/checkout@v4
+        with:
+          repository: Justintunsday/opencode-ios
+          ref: 8edd72cca9ab732434b3e39366965fe89c0bbebe
+          path: .build/peers/opencode-ios
+          persist-credentials: false
+      - name: Exercise host adapters, read-only MCP sessions and loopback cancellation
+        env:
+          BRIDGE_CHECKOUTS: ${{ github.workspace }}/.build/peers
+        run: |
+          python3 scripts/offline_bridge_contracts.py -v
+          cd "$BRIDGE_CHECKOUTS/iOSRemoteBridge"
+          python3 -S -m unittest automation.tests.test_tls.TLSTests.test_close_cancels_a_pending_operation_without_replay
