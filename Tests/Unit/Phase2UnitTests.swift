@@ -29,6 +29,9 @@ final class Phase2UnitTests: XCTestCase {
             environment: [
                 "PATH": "/usr/bin:/bin",
                 "PERSONAL_AGENT_BOOTSTRAP_ROOT": "/var/jb",
+                "HOME": "/tmp/isolated",
+                "OPENCODE_CONFIG": "/tmp/outside.json",
+                "OPENCODE_CONFIG_PROJECT_DISABLE": "1",
                 "EVIL_SECRET": "top-secret-should-not-leak",
                 "LD_PRELOAD": "/tmp/evil.so",
                 "DYLD_INSERT_LIBRARIES": "/tmp/evil.dylib"
@@ -37,6 +40,7 @@ final class Phase2UnitTests: XCTestCase {
         )
         let envOut = String(decoding: envRes.stdout, as: UTF8.self)
         XCTAssertTrue(envOut.contains("PERSONAL_AGENT_BOOTSTRAP_ROOT=/var/jb"))
+        XCTAssertFalse(envOut.contains("OPENCODE_CONFIG"))
         XCTAssertFalse(envOut.contains("EVIL_SECRET"))
         XCTAssertFalse(envOut.contains("LD_PRELOAD"))
         XCTAssertFalse(envOut.contains("DYLD_INSERT_LIBRARIES"))

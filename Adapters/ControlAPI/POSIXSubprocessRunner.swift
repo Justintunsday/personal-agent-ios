@@ -117,6 +117,15 @@ public enum POSIXSubprocessRunner {
             }
         }
 
+        // Only forward the explicit, task-local configuration pair. Never inherit
+        // these variables from the daemon or accept an arbitrary config path.
+        if let environment, let home = environment["HOME"], home.hasPrefix("/"),
+           !home.contains("\0"), environment["OPENCODE_CONFIG_PROJECT_DISABLE"] == "1",
+           environment["OPENCODE_CONFIG"] == home + "/opencode.json" {
+            envStrings.append("OPENCODE_CONFIG=\(home)/opencode.json")
+            envStrings.append("OPENCODE_CONFIG_PROJECT_DISABLE=1")
+        }
+
         let argvStrings = [executable] + arguments
         var cArgv: [UnsafeMutablePointer<CChar>?] = argvStrings.map { strdup($0) }
         cArgv.append(nil)
