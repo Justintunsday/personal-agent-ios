@@ -53,21 +53,21 @@ jobs:
         uses: actions/checkout@v4
         with:
           repository: Justintunsday/ios-control-bridge
-          ref: bb8c7688de15ca2c1704bd9e0a7b1b5806c7411d
+          ref: 6e2440bfd7c2ea8b12368c8fa6e7fd8946f99aec
           path: .build/peers/ios-control-bridge
           persist-credentials: false
       - name: Checkout Remote Bridge for host contracts
         uses: actions/checkout@v4
         with:
           repository: Justintunsday/iOSRemoteBridge
-          ref: e23e7b98c99976a3793c40cc2e96dbe8f9bb411d
+          ref: 2e3ff11bfabbb06ebb4d3763ce86907bad4e7930
           path: .build/peers/iOSRemoteBridge
           persist-credentials: false
       - name: Checkout OpenCode launcher for host contracts
         uses: actions/checkout@v4
         with:
           repository: Justintunsday/opencode-ios
-          ref: 8edd72cca9ab732434b3e39366965fe89c0bbebe
+          ref: 53be3cb559340ad3f0d6ea3e02e241b56be7cf57
           path: .build/peers/opencode-ios
           persist-credentials: false
       - name: Exercise host adapters, read-only MCP sessions and loopback cancellation
