@@ -13,20 +13,41 @@ import AlarmKit
 #endif
 
 @main
-struct PersonalAgentWidgetBundle: WidgetBundle {
+enum PersonalAgentWidgetEntrypoint {
+    static func main() {
+        #if PERSONAL_AGENT_IOS26 && canImport(AlarmKit)
+        if #available(iOS 26.0, *) {
+            PersonalAgentIOS26WidgetBundle.main()
+            return
+        }
+        #endif
+        PersonalAgentLegacyWidgetBundle.main()
+    }
+}
+
+struct PersonalAgentLegacyWidgetBundle: WidgetBundle {
     @WidgetBundleBuilder
     var body: some Widget {
         PersonalAgentStatusWidget()
         #if canImport(ActivityKit)
         PersonalAgentTaskLiveActivity()
         #endif
-        #if PERSONAL_AGENT_IOS26 && canImport(AlarmKit)
-        if #available(iOS 26.0, *) {
-            PersonalAgentAlarmLiveActivity()
-        }
-        #endif
     }
 }
+
+#if PERSONAL_AGENT_IOS26 && canImport(AlarmKit)
+@available(iOS 26.0, *)
+struct PersonalAgentIOS26WidgetBundle: WidgetBundle {
+    @WidgetBundleBuilder
+    var body: some Widget {
+        PersonalAgentStatusWidget()
+        #if canImport(ActivityKit)
+        PersonalAgentTaskLiveActivity()
+        #endif
+        PersonalAgentAlarmLiveActivity()
+    }
+}
+#endif
 
 // MARK: - 1. Home Screen & Lock Screen Status Widget (Privacy-Redacted, Spec §19.4, §22)
 

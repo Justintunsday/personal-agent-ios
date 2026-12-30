@@ -259,7 +259,15 @@ public actor IOS26AlarmKitBackend: AssistantAlarmBackend {
         minute: Int,
         title: String
     ) async throws -> (id: UUID, state: String) {
-        let alert = AlarmPresentation.Alert(title: LocalizedStringResource(stringLiteral: title))
+        let alert: AlarmPresentation.Alert
+        if #available(iOS 26.1, *) {
+            alert = AlarmPresentation.Alert(title: LocalizedStringResource(stringLiteral: title))
+        } else {
+            alert = AlarmPresentation.Alert(
+                title: LocalizedStringResource(stringLiteral: title),
+                stopButton: AlarmButton(text: "停止", textColor: .white, systemImageName: "stop.circle.fill")
+            )
+        }
         let presentation = AlarmPresentation(alert: alert)
         let attributes = AlarmAttributes(
             presentation: presentation,

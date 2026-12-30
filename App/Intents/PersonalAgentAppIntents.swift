@@ -59,18 +59,19 @@ public struct AskPersonalAgentIntent: AppIntent {
             let res: SubmitMessageResponse = try await client.call(.submitMessage, payload: req)
             if let approval = res.pendingApproval {
                 let safeTitle = PersonalAgentWidgetSnapshot.sanitizeLockScreenText(approval.title)
-                return .result(dialog: IntentDialog(stringLiteral: "该操作（\(safeTitle)）需要你打开个人助手并明确确认后才会执行。"))
+                let msg = "该操作（\(safeTitle)）需要你打开个人助手并明确确认后才会执行。"
+                return .result(dialog: IntentDialog(LocalizedStringResource(stringLiteral: msg)))
             }
             if let reply = res.assistantMessage?.content, !reply.isEmpty {
                 let clipped = reply.count > 240 ? String(reply.prefix(237)) + "..." : reply
-                return .result(dialog: IntentDialog(stringLiteral: clipped))
+                return .result(dialog: IntentDialog(LocalizedStringResource(stringLiteral: clipped)))
             }
             if let task = res.task, task.state == .waitingExternal {
-                return .result(dialog: IntentDialog(stringLiteral: "已提交异步任务，完成后将通知你。"))
+                return .result(dialog: IntentDialog(LocalizedStringResource(stringLiteral: "已提交异步任务，完成后将通知你。")))
             }
-            return .result(dialog: IntentDialog(stringLiteral: "个人助手已收到你的请求。"))
+            return .result(dialog: IntentDialog(LocalizedStringResource(stringLiteral: "个人助手已收到你的请求。")))
         } catch {
-            return .result(dialog: IntentDialog(stringLiteral: "本机个人助手后台服务（agentd）未运行，请打开个人助手检查状态。"))
+            return .result(dialog: IntentDialog(LocalizedStringResource(stringLiteral: "本机个人助手后台服务（agentd）未运行，请打开个人助手检查状态。")))
         }
     }
 }
@@ -89,9 +90,9 @@ public struct CheckPersonalAgentStatusIntent: AppIntent {
             let client = try await PersonalAgentIntentBridge.connectToAgentd()
             let diag: DiagnosticsSnapshot = try await client.call(.getDiagnostics, payload: [String: String]())
             let summary = "个人助手运行中：当前 \(diag.activeTasksCount) 项活跃任务，\(diag.pendingApprovalsCount) 项待确认操作。"
-            return .result(dialog: IntentDialog(stringLiteral: summary))
+            return .result(dialog: IntentDialog(LocalizedStringResource(stringLiteral: summary)))
         } catch {
-            return .result(dialog: IntentDialog(stringLiteral: "个人助手后台服务（agentd）当前未连接，请打开 App 检查状态。"))
+            return .result(dialog: IntentDialog(LocalizedStringResource(stringLiteral: "个人助手后台服务（agentd）当前未连接，请打开 App 检查状态。")))
         }
     }
 }
