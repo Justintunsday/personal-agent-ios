@@ -1,9 +1,21 @@
-name: Build iOS 26 Liquid Glass App & RootHide Package
+name: Build iOS 26 Liquid Glass App, RootHide & Rootless Packages
 
 on:
   workflow_dispatch:
+    inputs:
+      publish_prerelease:
+        description: "Publish a permanent GitHub Pre-Release with Rootless (arm64) + RootHide (arm64e) packages"
+        required: false
+        default: false
+        type: boolean
+      release_tag:
+        description: "Pre-release tag name (used when publish_prerelease=true)"
+        required: false
+        default: "v0.7.0-ios26-native"
+        type: string
   push:
     branches: [ main ]
+    tags: [ 'v*' ]
     paths:
       - 'App/**'
       - 'Contracts/**'
@@ -16,11 +28,11 @@ on:
       - '.github/workflows/build-ios26-app.yml'
 
 permissions:
-  contents: read
+  contents: write
 
 jobs:
-  build-ios26-roothide:
-    name: Build iOS 26 Liquid Glass IPA & RootHide/Rootless .deb
+  build-ios26-roothide-and-rootless:
+    name: Build iOS 26 Liquid Glass IPA & RootHide (arm64e) + Rootless (arm64) .deb
     runs-on: macos-26
     timeout-minutes: 30
     env:
@@ -33,16 +45,58 @@ jobs:
           xcodebuild -version
           xcrun --sdk iphoneos --show-sdk-version
 
-      - name: Build PersonalAgent.app, agentd, agent-execd & RootHide .deb (iphoneos-arm64e)
+      - name: Build RootHide Package & IPA (iphoneos-arm64e)
         run: python3 scripts/build_ios_app.py --platform device --scheme roothide --require-liquid-glass
 
-      - name: Build Rootless Compatibility .deb (iphoneos-arm64)
+      - name: Build Rootless Compatibility Package & IPA (iphoneos-arm64, minos 16.1)
         run: python3 scripts/build_ios_app.py --platform device --scheme rootless --require-liquid-glass
 
-      - name: Upload Build Artifacts (UNVERIFIED ON DEVICE)
+      - name: Stage Clean Standalone RootHide & Rootless Release Bundles
+        run: |
+          mkdir -p build/release-roothide build/release-rootless build/release-all
+          cp build/ios-out/device-roothide/deb/*.deb build/ios-out/device-roothide/deb/SHA256SUMS build/ios-out/device-roothide/PersonalAgent-*-roothide.ipa build/ios-out/device-roothide/manifest.json build/release-roothide/
+          cp build/ios-out/device-rootless/deb/*.deb build/ios-out/device-rootless/deb/SHA256SUMS build/ios-out/device-rootless/PersonalAgent-*-rootless.ipa build/ios-out/device-rootless/manifest.json build/release-rootless/
+          cp build/ios-out/device-roothide/deb/*.deb build/ios-out/device-roothide/PersonalAgent-*-roothide.ipa build/release-all/
+          cp build/ios-out/device-rootless/deb/*.deb build/ios-out/device-rootless/PersonalAgent-*-rootless.ipa build/release-all/
+          cp build/ios-out/device-roothide/manifest.json build/release-all/manifest-roothide.json
+          cp build/ios-out/device-rootless/manifest.json build/release-all/manifest-rootless.json
+          (cd build/release-all && shasum -a 256 *.deb *.ipa manifest-*.json > SHA256SUMS.txt)
+          cat build/release-all/SHA256SUMS.txt
+
+      - name: Upload RootHide Artifact (iphoneos-arm64e, UNVERIFIED ON DEVICE)
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: personal-agent-ios26-artifacts
-          path: build/ios-out/
+          name: personal-agent-roothide-arm64e
+          path: build/release-roothide/
+          retention-days: 90
           if-no-files-found: warn
+
+      - name: Upload Rootless Artifact (iphoneos-arm64, minos 16.1, UNVERIFIED ON DEVICE)
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: personal-agent-rootless-arm64
+          path: build/release-rootless/
+          retention-days: 90
+          if-no-files-found: warn
+
+      - name: Publish Permanent GitHub Pre-Release (Rootless + RootHide)
+        if: startsWith(github.ref, 'refs/tags/v') || inputs.publish_prerelease == true
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          if [ "${GITHUB_EVENT_NAME}" = "workflow_dispatch" ]; then
+            TAG="${{ inputs.release_tag }}"
+          fi
+          gh release delete "$TAG" -y >/dev/null 2>&1 || true
+          gh release create "$TAG" \
+            build/release-all/*.deb \
+            build/release-all/*.ipa \
+            build/release-all/manifest-*.json \
+            build/release-all/SHA256SUMS.txt \
+            --target "${GITHUB_SHA}" \
+            --prerelease \
+            --title "${TAG} (Rootless arm64 + RootHide arm64e — UNVERIFIED ON DEVICE)" \
+            --notes "Built on GitHub Actions \`macos-26\` (\`Xcode_26.2.app\`, \`iPhoneOS 26.2 SDK\`, \`minos=16.1\`). Includes standalone **Dopamine Rootless (\`iphoneos-arm64\`)** and **RootHide (\`iphoneos-arm64e\`)** \`.deb\` + \`.ipa\` packages (both embedding \`PersonalAgentWidgets.appex\` with \`AlarmKit\` weak-linked for iOS 16.1 compatibility). Status: \`BUILD_PASSED\` — **\`UNVERIFIED ON DEVICE\`**."

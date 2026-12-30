@@ -250,6 +250,11 @@ def main() -> None:
 
     # 2. Compile non-root Swift daemons (agentd, agent-execd) for device
     if not simulator:
+        daemon_weak_flags = [
+            "-Xlinker", "-weak_framework", "-Xlinker", "ActivityKit",
+            "-Xlinker", "-weak_framework", "-Xlinker", "AppIntents",
+            *weak_ios26_flags,
+        ]
         agentd_exe = work / "agentd"
         run([
             *common_flags,
@@ -264,7 +269,7 @@ def main() -> None:
             "-lPersonalAgentPlatform",
             "-lPersonalAgentContracts",
             "-lsqlite3",
-            *weak_ios26_flags,
+            *daemon_weak_flags,
             "-o", str(agentd_exe),
         ])
         execd_exe = work / "agent-execd"
@@ -280,7 +285,7 @@ def main() -> None:
             "-lPersonalAgentPlatform",
             "-lPersonalAgentContracts",
             "-lsqlite3",
-            *weak_ios26_flags,
+            *daemon_weak_flags,
             "-o", str(execd_exe),
         ])
 
@@ -298,15 +303,17 @@ def main() -> None:
                 "-o", str(work / out_name),
             ])
 
-        # Verify Liquid Glass, AlarmKit, AppIntents, WidgetKit & SDK 26 linkage when SDK >= 26
+        # Verify Liquid Glass, AlarmKit (strictly weak-linked for iOS 16.1 Rootless compat), AppIntents, WidgetKit & SDK 26
         if modern:
             symbols = run(["nm", "-u", str(app_exe)])
             if "glassEffect" not in symbols and "GlassEffectContainer" not in symbols:
                 raise RuntimeError("Expected Liquid Glass symbols not linked into PersonalAgent binary")
-            for target_bin in (app_exe, widget_exe):
+            for target_bin in (app_exe, widget_exe, agentd_exe, execd_exe):
                 vtool_out = run(["xcrun", "vtool", "-show-build", str(target_bin)])
                 if not re.search(r"sdk\s+26\.", vtool_out):
                     raise RuntimeError(f"Expected SDK 26 in vtool output for {target_bin.name}:\n{vtool_out}")
+                if not re.search(r"minos\s+16\.1", vtool_out):
+                    raise RuntimeError(f"Expected minos 16.1 for Rootless compatibility in {target_bin.name}:\n{vtool_out}")
             app_otool = run(["otool", "-L", str(app_exe)])
             widget_otool = run(["otool", "-L", str(widget_exe)])
             if "AppIntents" not in app_otool:
@@ -315,6 +322,11 @@ def main() -> None:
                 raise RuntimeError(f"Expected WidgetKit & ActivityKit linked into PersonalAgentWidgets:\n{widget_otool}")
             if "AlarmKit" not in app_otool and "AlarmKit" not in widget_otool:
                 raise RuntimeError(f"Expected AlarmKit weak-linked into PersonalAgent or PersonalAgentWidgets:\n{app_otool}\n{widget_otool}")
+            for target_bin in (app_exe, widget_exe, agentd_exe, execd_exe):
+                otool_out = run(["otool", "-L", str(target_bin)])
+                for line in otool_out.splitlines():
+                    if "AlarmKit.framework" in line and "weak" not in line:
+                        raise RuntimeError(f"AlarmKit MUST be weak-linked for iOS 16.1 Rootless compatibility in {target_bin.name}: {line}")
 
         # Ad-hoc sign inside-out (embedded .appex MUST be signed before host .app!)
         ent_dir = ROOT / "Packaging/Entitlements"
