@@ -1,10 +1,14 @@
 #if canImport(SwiftUI)
 import SwiftUI
 import PersonalAgentContracts
+import PersonalAgentAdapters
 
 @MainActor
 struct SettingsAndModelsView: View {
     @EnvironmentObject private var store: AgentAppStore
+    #if canImport(UIKit)
+    @StateObject private var alarmKitController = PersonalAgentAlarmKitController()
+    #endif
     @State private var flashBaseURL = "https://api.deepseek.com"
     @State private var flashModelID = "deepseek-chat"
     @State private var flashAPIKey = ""
@@ -45,6 +49,25 @@ struct SettingsAndModelsView: View {
                 }
                 Toggle("夜间静默时段（23:00–07:00，锁屏脱敏通知）", isOn: $quietHoursEnabled)
             }
+
+            #if canImport(UIKit)
+            Section("iOS 26 原生系统能力（AlarmKit / AppIntents / Widget）") {
+                LabeledContent("AlarmKit 授权", value: alarmKitController.authState.rawValue)
+                Text(alarmKitController.statusDetail)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                if alarmKitController.authState == .notDetermined {
+                    Button("请求 iOS 26 AlarmKit 授权") {
+                        Task { await alarmKitController.requestAuthorization() }
+                    }
+                }
+                LabeledContent("App Intents / 快捷指令", value: "Ask / Status / Open（经 agentd）")
+                LabeledContent("Widget & 灵动岛扩展", value: "PersonalAgentWidgets.appex（锁屏已脱敏）")
+            }
+            .task {
+                await alarmKitController.refresh()
+            }
+            #endif
 
             Section("专业执行器与系统入口隔离边界（Phase 3–5）") {
                 LabeledContent("OpenAI Dot (dots-bridge)", value: "Outbox/Inbox 异步（无本机自动写权）")

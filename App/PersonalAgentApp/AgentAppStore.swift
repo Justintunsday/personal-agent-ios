@@ -36,6 +36,9 @@ public final class AgentAppStore: ObservableObject {
 
     private var ipcClient: UnixDomainSocketIPCClient?
     private let draftStore: DraftStore
+    #if canImport(UIKit)
+    private let liveActivityController = PersonalAgentLiveActivityController()
+    #endif
     private var lastEventSequence: Int64 = 0
     private var eventPollingTask: Task<Void, Never>?
 
@@ -285,6 +288,7 @@ public final class AgentAppStore: ObservableObject {
         if let res: GetPermissionsResponse = try? await client.call(.getPermissions, payload: [String: String]()) {
             permissions = res
             pendingApprovals = res.pendingApprovals
+            await syncWidgetAndLiveActivity()
         }
     }
 
@@ -345,10 +349,12 @@ public final class AgentAppStore: ObservableObject {
         case .approvalRequired:
             if let approval = event.approval, !pendingApprovals.contains(where: { $0.id == approval.id }) {
                 pendingApprovals.append(approval)
+                Task { await self.syncWidgetAndLiveActivity() }
             }
         case .approvalResolved:
             if let approval = event.approval {
                 pendingApprovals.removeAll { $0.id == approval.id }
+                Task { await self.syncWidgetAndLiveActivity() }
             }
         case .taskStateChanged:
             if let task = event.task {
@@ -357,10 +363,21 @@ public final class AgentAppStore: ObservableObject {
                 } else {
                     tasks.insert(task, at: 0)
                 }
+                Task { await self.syncWidgetAndLiveActivity() }
             }
         default:
             break
         }
+    }
+
+    private func syncWidgetAndLiveActivity() async {
+        #if canImport(UIKit)
+        await liveActivityController.sync(
+            tasks: tasks,
+            pendingApprovals: pendingApprovals,
+            stateDirectory: defaultStateDirectory()
+        )
+        #endif
     }
 
     private func defaultStateDirectory() -> URL {

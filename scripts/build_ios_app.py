@@ -23,7 +23,7 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 BUNDLE_ID = "com.personalagent.ios"
-VERSION = "0.6.0"
+VERSION = "0.7.0"
 BUILD_NUMBER = "1"
 MIN_IOS = "16.1"
 
@@ -71,10 +71,40 @@ def app_info_plist(simulator: bool, sdk_ver: str) -> dict:
             "UIInterfaceOrientationLandscapeLeft",
             "UIInterfaceOrientationLandscapeRight",
         ],
+        "NSSupportsLiveActivities": True,
+        "NSSupportsLiveActivitiesFrequentUpdates": False,
+        "CFBundleURLTypes": [
+            {
+                "CFBundleURLName": BUNDLE_ID,
+                "CFBundleURLSchemes": ["personalagent"],
+            }
+        ],
         "NSLocalNetworkUsageDescription": "用于连接本机个人助手后台服务或经用户授权的本地网关。",
         "NSCalendarsUsageDescription": "仅在获得你的明确授权后，用于查询或整理个人日程。",
         "NSRemindersUsageDescription": "仅在获得你的明确授权后，用于查询或整理个人提醒事项。",
+        "NSAlarmKitUsageDescription": "仅在获得你的明确授权后，用于创建或管理由个人助手管理的独立闹钟与倒计时提醒。",
         "DTSDKName": ("iphonesimulator" if simulator else "iphoneos") + sdk_ver,
+    }
+
+
+def widget_extension_info_plist(simulator: bool, sdk_ver: str) -> dict:
+    return {
+        "CFBundleIdentifier": f"{BUNDLE_ID}.widgets",
+        "CFBundleExecutable": "PersonalAgentWidgets",
+        "CFBundleName": "PersonalAgentWidgets",
+        "CFBundleDisplayName": "个人助手小组件",
+        "CFBundlePackageType": "XPC!",
+        "CFBundleInfoDictionaryVersion": "6.0",
+        "CFBundleShortVersionString": VERSION,
+        "CFBundleVersion": BUILD_NUMBER,
+        "CFBundleDevelopmentRegion": "zh_CN",
+        "CFBundleSupportedPlatforms": ["iPhoneSimulator" if simulator else "iPhoneOS"],
+        "MinimumOSVersion": MIN_IOS,
+        "UIDeviceFamily": [1, 2],
+        "DTSDKName": ("iphonesimulator" if simulator else "iphoneos") + sdk_ver,
+        "NSExtension": {
+            "NSExtensionPointIdentifier": "com.apple.widgetkit-extension",
+        },
     }
 
 
@@ -126,6 +156,14 @@ def main() -> None:
     if modern:
         common_flags += ["-D", "PERSONAL_AGENT_IOS26"]
 
+    weak_ios26_flags = ["-Xlinker", "-weak_framework", "-Xlinker", "AlarmKit"] if modern else []
+    weak_ext_flags = [
+        "-Xlinker", "-weak_framework", "-Xlinker", "ActivityKit",
+        "-Xlinker", "-weak_framework", "-Xlinker", "WidgetKit",
+        "-Xlinker", "-weak_framework", "-Xlinker", "AppIntents",
+        *weak_ios26_flags,
+    ]
+
     mod_dir = work / "modules"
     mod_dir.mkdir(parents=True)
 
@@ -153,13 +191,21 @@ def main() -> None:
     compile_static_module("PersonalAgentIPC", collect_swift_files("Services/IPC"))
     compile_static_module("PersonalAgentNotifications", collect_swift_files("Services/NotificationService"))
     compile_static_module("PersonalAgentMarkdown", collect_swift_files("App/MarkdownCore"))
+    compile_static_module("PersonalAgentWidgetShared", collect_swift_files("App/WidgetShared"), extra_flags=["-application-extension"])
 
-    # 1. Compile PersonalAgent.app (App views excluding App/MarkdownCore which is built as PersonalAgentMarkdown)
+    # 1. Compile PersonalAgent.app (App views + AppIntents + LiveActivityController; exclude standalone modules & WidgetExtension)
     app_bundle = work / "PersonalAgent.app"
     app_bundle.mkdir(parents=True)
     (app_bundle / "Info.plist").write_bytes(plistlib.dumps(app_info_plist(simulator, ver), sort_keys=False))
-    markdown_core_dir = (ROOT / "App/MarkdownCore").resolve()
-    app_sources = [p for p in collect_swift_files("App") if markdown_core_dir not in p.resolve().parents]
+    excluded_app_dirs = {
+        (ROOT / "App/MarkdownCore").resolve(),
+        (ROOT / "App/WidgetShared").resolve(),
+        (ROOT / "App/WidgetExtension").resolve(),
+    }
+    app_sources = [
+        p for p in collect_swift_files("App")
+        if not any(ex in p.resolve().parents for ex in excluded_app_dirs)
+    ]
     app_exe = app_bundle / "PersonalAgent"
     run([
         *common_flags,
@@ -167,6 +213,7 @@ def main() -> None:
         "-I", str(mod_dir),
         "-L", str(mod_dir),
         *[str(p) for p in app_sources],
+        "-lPersonalAgentWidgetShared",
         "-lPersonalAgentIPC",
         "-lPersonalAgentCore",
         "-lPersonalAgentAdapters",
@@ -174,9 +221,32 @@ def main() -> None:
         "-lPersonalAgentContracts",
         "-lPersonalAgentMarkdown",
         "-lsqlite3",
+        *weak_ext_flags,
         "-o", str(app_exe),
     ])
     app_exe.chmod(0o755)
+
+    # 1b. Compile & embed PersonalAgentWidgets.appex (WidgetKit + ActivityKit + iOS 26 AlarmKit Live Activity)
+    widget_bundle = app_bundle / "PlugIns/PersonalAgentWidgets.appex"
+    widget_bundle.mkdir(parents=True)
+    (widget_bundle / "Info.plist").write_bytes(plistlib.dumps(widget_extension_info_plist(simulator, ver), sort_keys=False))
+    widget_exe = widget_bundle / "PersonalAgentWidgets"
+    run([
+        *common_flags,
+        "-application-extension",
+        "-module-name", "PersonalAgentWidgets",
+        "-I", str(mod_dir),
+        "-L", str(mod_dir),
+        *[str(p) for p in collect_swift_files("App/WidgetExtension")],
+        "-lPersonalAgentWidgetShared",
+        "-lPersonalAgentAdapters",
+        "-lPersonalAgentPlatform",
+        "-lPersonalAgentContracts",
+        "-Xlinker", "-weak_framework", "-Xlinker", "ActivityKit",
+        *weak_ios26_flags,
+        "-o", str(widget_exe),
+    ])
+    widget_exe.chmod(0o755)
 
     # 2. Compile non-root Swift daemons (agentd, agent-execd) for device
     if not simulator:
@@ -194,6 +264,7 @@ def main() -> None:
             "-lPersonalAgentPlatform",
             "-lPersonalAgentContracts",
             "-lsqlite3",
+            *weak_ios26_flags,
             "-o", str(agentd_exe),
         ])
         execd_exe = work / "agent-execd"
@@ -209,6 +280,7 @@ def main() -> None:
             "-lPersonalAgentPlatform",
             "-lPersonalAgentContracts",
             "-lsqlite3",
+            *weak_ios26_flags,
             "-o", str(execd_exe),
         ])
 
@@ -226,17 +298,27 @@ def main() -> None:
                 "-o", str(work / out_name),
             ])
 
-        # Verify Liquid Glass symbols & linked SDK when SDK >= 26
+        # Verify Liquid Glass, AlarmKit, AppIntents, WidgetKit & SDK 26 linkage when SDK >= 26
         if modern:
             symbols = run(["nm", "-u", str(app_exe)])
             if "glassEffect" not in symbols and "GlassEffectContainer" not in symbols:
                 raise RuntimeError("Expected Liquid Glass symbols not linked into PersonalAgent binary")
-            vtool_out = run(["xcrun", "vtool", "-show-build", str(app_exe)])
-            if not re.search(r"sdk\s+26\.", vtool_out):
-                raise RuntimeError(f"Expected SDK 26 in vtool output:\n{vtool_out}")
+            for target_bin in (app_exe, widget_exe):
+                vtool_out = run(["xcrun", "vtool", "-show-build", str(target_bin)])
+                if not re.search(r"sdk\s+26\.", vtool_out):
+                    raise RuntimeError(f"Expected SDK 26 in vtool output for {target_bin.name}:\n{vtool_out}")
+            app_otool = run(["otool", "-L", str(app_exe)])
+            widget_otool = run(["otool", "-L", str(widget_exe)])
+            if "AppIntents" not in app_otool:
+                raise RuntimeError(f"Expected AppIntents framework linked into PersonalAgent:\n{app_otool}")
+            if "WidgetKit" not in widget_otool or "ActivityKit" not in widget_otool:
+                raise RuntimeError(f"Expected WidgetKit & ActivityKit linked into PersonalAgentWidgets:\n{widget_otool}")
+            if "AlarmKit" not in app_otool and "AlarmKit" not in widget_otool:
+                raise RuntimeError(f"Expected AlarmKit weak-linked into PersonalAgent or PersonalAgentWidgets:\n{app_otool}\n{widget_otool}")
 
-        # Ad-hoc sign with entitlements
+        # Ad-hoc sign inside-out (embedded .appex MUST be signed before host .app!)
         ent_dir = ROOT / "Packaging/Entitlements"
+        run(["codesign", "--force", "--sign", "-", "--entitlements", str(ent_dir / "PersonalAgentWidgets.entitlements"), str(widget_bundle)])
         run(["codesign", "--force", "--sign", "-", "--entitlements", str(ent_dir / "PersonalAgent.entitlements"), str(app_bundle)])
         run(["codesign", "--force", "--sign", "-", "--entitlements", str(ent_dir / "agentd.entitlements"), str(agentd_exe)])
         run(["codesign", "--force", "--sign", "-", "--entitlements", str(ent_dir / "agentd.entitlements"), str(work / "agentd-launcher")])
@@ -257,7 +339,7 @@ def main() -> None:
         run([
             sys.executable, str(ROOT / "Packaging/RootHide/package_deb.py"),
             "--scheme", args.scheme,
-            "--version", f"{VERSION}-phase6-ready",
+            "--version", f"{VERSION}-ios26-native",
             "--binaries-dir", str(work),
             "--output-dir", str(deb_out),
         ])
@@ -266,14 +348,19 @@ def main() -> None:
 
     manifest = {
         "bundle_id": BUNDLE_ID,
+        "widget_extension_bundle_id": f"{BUNDLE_ID}.widgets",
         "version": VERSION,
         "platform": args.platform,
         "scheme": args.scheme,
         "sdk_version": ver,
         "liquid_glass_compiled": modern,
+        "alarmkit_compiled": modern,
+        "app_intents_compiled": True,
+        "widget_extension_embedded": True,
         "built_at": dt.datetime.now(dt.timezone.utc).isoformat(),
         "verification_status": "BUILD_PASSED_UNVERIFIED_ON_DEVICE",
         "app_executable_sha256": hashlib.sha256(app_exe.read_bytes()).hexdigest(),
+        "widget_executable_sha256": hashlib.sha256(widget_exe.read_bytes()).hexdigest(),
     }
     (work / "manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
     print(json.dumps(manifest, indent=2))

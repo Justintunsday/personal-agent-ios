@@ -28,6 +28,7 @@ let package = Package(
         .library(name: "PersonalAgentIPC", targets: ["PersonalAgentIPC"]),
         .library(name: "PersonalAgentNotifications", targets: ["PersonalAgentNotifications"]),
         .library(name: "PersonalAgentMarkdown", targets: ["PersonalAgentMarkdown"]),
+        .library(name: "PersonalAgentWidgetShared", targets: ["PersonalAgentWidgetShared"]),
         .executable(name: "agentd", targets: ["agentd"]),
         .executable(name: "agent-execd", targets: ["agent-execd"])
     ],
@@ -65,6 +66,11 @@ let package = Package(
             name: "PersonalAgentMarkdown",
             path: "App/MarkdownCore"
         ),
+        .target(
+            name: "PersonalAgentWidgetShared",
+            dependencies: ["PersonalAgentContracts"],
+            path: "App/WidgetShared"
+        ),
         .executableTarget(
             name: "agent-execd",
             dependencies: [
@@ -97,7 +103,8 @@ let package = Package(
                 "PersonalAgentCore",
                 "PersonalAgentIPC",
                 "PersonalAgentNotifications",
-                "PersonalAgentMarkdown"
+                "PersonalAgentMarkdown",
+                "PersonalAgentWidgetShared"
             ],
             path: "Tests/Unit"
         ),

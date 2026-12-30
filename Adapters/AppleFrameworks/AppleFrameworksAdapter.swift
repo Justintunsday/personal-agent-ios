@@ -11,13 +11,16 @@ import EventKit
 public struct AppleFrameworksAdapter: Sendable {
     public let healthChecker: RuntimeHealthChecker
     public let daemonGenerationID: String
+    public let alarmBackend: any AssistantAlarmBackend
 
     public init(
         healthChecker: RuntimeHealthChecker = RuntimeHealthChecker(),
-        daemonGenerationID: String = "local"
+        daemonGenerationID: String = "local",
+        alarmBackend: any AssistantAlarmBackend = AssistantAlarmBackendFactory.makeDefault()
     ) {
         self.healthChecker = healthChecker
         self.daemonGenerationID = daemonGenerationID
+        self.alarmBackend = alarmBackend
     }
 
     /// First real verifiable local query (Spec §26 Phase 1 Scenario 1: "这台手机的系统版本是多少？").
@@ -454,26 +457,278 @@ public struct AppleFrameworksAdapter: Sendable {
         #endif
     }
 
-    /// iOS 26 AlarmKit assistant-owned alarm query boundary (Spec §8.2: kept strictly separate from system Clock alarms).
-    public func queryAssistantAlarms(requestID: String, toolCallID: String) -> ExecutionReceipt {
-        unavailableAppleReceipt(
-            operation: "alarms.list",
-            source: "AlarmKit",
-            reason: "alarmkit_requires_ios26_app_context_and_vphone_verification",
-            requestID: requestID,
-            toolCallID: toolCallID
-        )
+    /// iOS 26 AlarmKit assistant-owned alarm query (Spec §8.2: kept strictly separate from system Clock alarms).
+    public func queryAssistantAlarms(requestID: String, toolCallID: String) async -> ExecutionReceipt {
+        let auth = await alarmBackend.authorizationState()
+        switch auth {
+        case .unavailable:
+            return unavailableAppleReceipt(
+                operation: "alarms.list",
+                source: alarmBackend.backendSourceName,
+                reason: "alarmkit_requires_ios26_app_context_and_vphone_verification",
+                requestID: requestID,
+                toolCallID: toolCallID
+            )
+        case .notDetermined:
+            return unavailableAppleReceipt(
+                operation: "alarms.list",
+                source: alarmBackend.backendSourceName,
+                reason: "alarmkit_authorization_not_determined_open_app",
+                requestID: requestID,
+                toolCallID: toolCallID
+            )
+        case .denied:
+            return unavailableAppleReceipt(
+                operation: "alarms.list",
+                source: alarmBackend.backendSourceName,
+                reason: "alarmkit_authorization_denied",
+                requestID: requestID,
+                toolCallID: toolCallID
+            )
+        case .authorized:
+            do {
+                let items = try await alarmBackend.listAlarms()
+                let verification: VerificationStatus = alarmBackend.isNativeIOS26AlarmKit ? .implemented : .hostTested
+                return ExecutionReceipt(
+                    toolCallID: toolCallID,
+                    requestID: requestID,
+                    operation: "alarms.list",
+                    backend: .applePublicFramework,
+                    status: .verified,
+                    verificationStatus: verification,
+                    completeForScope: true,
+                    source: alarmBackend.backendSourceName,
+                    payload: [
+                        "ownership": .string("assistant_alarmkit"),
+                        "count": .integer(Int64(items.count)),
+                        "alarms": .array(items.map(\.jsonObject))
+                    ],
+                    executionLocality: .localDevice
+                )
+            } catch {
+                return unavailableAppleReceipt(
+                    operation: "alarms.list",
+                    source: alarmBackend.backendSourceName,
+                    reason: "alarmkit_list_failed: \(error.localizedDescription)",
+                    requestID: requestID,
+                    toolCallID: toolCallID
+                )
+            }
+        }
     }
 
-    /// iOS 26 AlarmKit assistant-owned alarm mutation boundary (Spec §8.2: separate from system Clock).
-    public func mutateAssistantAlarm(operation: String, requestID: String, toolCallID: String) -> ExecutionReceipt {
-        unavailableAppleReceipt(
-            operation: operation,
-            source: "AlarmKit",
-            reason: "alarmkit_requires_ios26_app_context_and_vphone_verification",
-            requestID: requestID,
-            toolCallID: toolCallID
-        )
+    /// iOS 26 AlarmKit assistant-owned alarm mutation with mandatory independent readback (Spec §8.2, §15).
+    /// Strictly manages assistant-owned alarms; NEVER claims to mutate Apple system Clock alarms.
+    public func mutateAssistantAlarm(
+        operation: String,
+        parameters: [String: JSONValue] = [:],
+        requestID: String,
+        toolCallID: String
+    ) async -> ExecutionReceipt {
+        let auth = await alarmBackend.authorizationState()
+        switch auth {
+        case .unavailable:
+            return unavailableAppleReceipt(
+                operation: operation,
+                source: alarmBackend.backendSourceName,
+                reason: "alarmkit_requires_ios26_app_context_and_vphone_verification",
+                requestID: requestID,
+                toolCallID: toolCallID
+            )
+        case .notDetermined:
+            return unavailableAppleReceipt(
+                operation: operation,
+                source: alarmBackend.backendSourceName,
+                reason: "alarmkit_authorization_not_determined_open_app",
+                requestID: requestID,
+                toolCallID: toolCallID
+            )
+        case .denied:
+            return unavailableAppleReceipt(
+                operation: operation,
+                source: alarmBackend.backendSourceName,
+                reason: "alarmkit_authorization_denied",
+                requestID: requestID,
+                toolCallID: toolCallID
+            )
+        case .authorized:
+            let verification: VerificationStatus = alarmBackend.isNativeIOS26AlarmKit ? .implemented : .hostTested
+            switch operation {
+            case "alarms.create":
+                guard let hour = parameters["hour"]?.intValue, (0...23).contains(hour),
+                      let minute = parameters["minute"]?.intValue, (0...59).contains(minute) else {
+                    return unavailableAppleReceipt(operation: operation, source: alarmBackend.backendSourceName, reason: "invalid_alarm_time", requestID: requestID, toolCallID: toolCallID)
+                }
+                let title = parameters["title"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "个人助手闹钟"
+                let newID = UUID()
+                do {
+                    let created = try await alarmBackend.scheduleRelativeAlarm(id: newID, hour: hour, minute: minute, title: title)
+                    // Mandatory independent readback verification (Spec §15)
+                    let readbackList = try await alarmBackend.listAlarms()
+                    let verifiedMatch = readbackList.first { $0.id == created.id }
+                    let readbackOK = verifiedMatch != nil
+                    return ExecutionReceipt(
+                        toolCallID: toolCallID,
+                        requestID: requestID,
+                        operation: operation,
+                        backend: .applePublicFramework,
+                        status: readbackOK ? .verified : .partial,
+                        verificationStatus: readbackOK ? verification : .partial,
+                        completeForScope: readbackOK,
+                        source: alarmBackend.backendSourceName,
+                        reason: readbackOK ? nil : "alarmkit_create_readback_missing",
+                        readbackValue: verifiedMatch?.jsonObject,
+                        payload: [
+                            "ownership": .string("assistant_alarmkit"),
+                            "alarm_id": .string(created.id),
+                            "title": .string(created.title),
+                            "hour": .integer(Int64(hour)),
+                            "minute": .integer(Int64(minute))
+                        ],
+                        executionLocality: .localDevice
+                    )
+                } catch {
+                    return unavailableAppleReceipt(operation: operation, source: alarmBackend.backendSourceName, reason: "alarmkit_create_failed: \(error.localizedDescription)", requestID: requestID, toolCallID: toolCallID)
+                }
+
+            case "alarms.update":
+                guard let rawID = parameters["alarm_id"]?.stringValue, let uuid = UUID(uuidString: rawID),
+                      let hour = parameters["hour"]?.intValue, (0...23).contains(hour),
+                      let minute = parameters["minute"]?.intValue, (0...59).contains(minute) else {
+                    return unavailableAppleReceipt(operation: operation, source: alarmBackend.backendSourceName, reason: "invalid_alarm_update_params", requestID: requestID, toolCallID: toolCallID)
+                }
+                let title = parameters["title"]?.stringValue?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "个人助手闹钟"
+                do {
+                    // Best-effort cancel prior schedule on the same UUID before re-scheduling cleanly
+                    try? await alarmBackend.cancelAlarm(id: uuid)
+                    let updated = try await alarmBackend.scheduleRelativeAlarm(id: uuid, hour: hour, minute: minute, title: title)
+                    let readbackList = try await alarmBackend.listAlarms()
+                    let verifiedMatch = readbackList.first { $0.id == updated.id }
+                    let readbackOK = verifiedMatch != nil
+                    return ExecutionReceipt(
+                        toolCallID: toolCallID,
+                        requestID: requestID,
+                        operation: operation,
+                        backend: .applePublicFramework,
+                        status: readbackOK ? .verified : .partial,
+                        verificationStatus: readbackOK ? verification : .partial,
+                        completeForScope: readbackOK,
+                        source: alarmBackend.backendSourceName,
+                        reason: readbackOK ? nil : "alarmkit_update_readback_missing",
+                        readbackValue: verifiedMatch?.jsonObject,
+                        payload: [
+                            "ownership": .string("assistant_alarmkit"),
+                            "alarm_id": .string(updated.id),
+                            "title": .string(updated.title),
+                            "hour": .integer(Int64(hour)),
+                            "minute": .integer(Int64(minute))
+                        ],
+                        executionLocality: .localDevice
+                    )
+                } catch {
+                    return unavailableAppleReceipt(operation: operation, source: alarmBackend.backendSourceName, reason: "alarmkit_update_failed: \(error.localizedDescription)", requestID: requestID, toolCallID: toolCallID)
+                }
+
+            case "alarms.set_enabled":
+                guard let rawID = parameters["alarm_id"]?.stringValue, let uuid = UUID(uuidString: rawID),
+                      let enabled = parameters["enabled"]?.boolValue else {
+                    return unavailableAppleReceipt(operation: operation, source: alarmBackend.backendSourceName, reason: "invalid_alarm_set_enabled_params", requestID: requestID, toolCallID: toolCallID)
+                }
+                if !enabled {
+                    do {
+                        try await alarmBackend.cancelAlarm(id: uuid)
+                        let remaining = try await alarmBackend.listAlarms()
+                        let removed = !remaining.contains { $0.id == uuid.uuidString }
+                        return ExecutionReceipt(
+                            toolCallID: toolCallID,
+                            requestID: requestID,
+                            operation: operation,
+                            backend: .applePublicFramework,
+                            status: removed ? .verified : .partial,
+                            verificationStatus: removed ? verification : .partial,
+                            completeForScope: removed,
+                            source: alarmBackend.backendSourceName,
+                            reason: removed ? nil : "alarmkit_disable_readback_still_present",
+                            readbackValue: .bool(false),
+                            payload: [
+                                "ownership": .string("assistant_alarmkit"),
+                                "alarm_id": .string(uuid.uuidString),
+                                "enabled": .bool(false)
+                            ],
+                            executionLocality: .localDevice
+                        )
+                    } catch {
+                        return unavailableAppleReceipt(operation: operation, source: alarmBackend.backendSourceName, reason: "alarmkit_disable_failed: \(error.localizedDescription)", requestID: requestID, toolCallID: toolCallID)
+                    }
+                } else {
+                    // AlarmKit has no unscheduled-toggle state; enabling requires schedule parameters or an already-active alarm.
+                    do {
+                        let existing = try await alarmBackend.listAlarms()
+                        if let found = existing.first(where: { $0.id == uuid.uuidString }) {
+                            return ExecutionReceipt(
+                                toolCallID: toolCallID,
+                                requestID: requestID,
+                                operation: operation,
+                                backend: .applePublicFramework,
+                                status: .verified,
+                                verificationStatus: verification,
+                                completeForScope: true,
+                                source: alarmBackend.backendSourceName,
+                                readbackValue: .bool(true),
+                                payload: [
+                                    "ownership": .string("assistant_alarmkit"),
+                                    "alarm_id": .string(found.id),
+                                    "enabled": .bool(true)
+                                ],
+                                executionLocality: .localDevice
+                            )
+                        }
+                        return unavailableAppleReceipt(
+                            operation: operation,
+                            source: alarmBackend.backendSourceName,
+                            reason: "alarmkit_reenable_requires_reschedule_with_time",
+                            requestID: requestID,
+                            toolCallID: toolCallID
+                        )
+                    } catch {
+                        return unavailableAppleReceipt(operation: operation, source: alarmBackend.backendSourceName, reason: "alarmkit_enable_check_failed: \(error.localizedDescription)", requestID: requestID, toolCallID: toolCallID)
+                    }
+                }
+
+            case "alarms.delete":
+                guard let rawID = parameters["alarm_id"]?.stringValue, let uuid = UUID(uuidString: rawID) else {
+                    return unavailableAppleReceipt(operation: operation, source: alarmBackend.backendSourceName, reason: "invalid_alarm_id_uuid", requestID: requestID, toolCallID: toolCallID)
+                }
+                do {
+                    try await alarmBackend.cancelAlarm(id: uuid)
+                    let remaining = try await alarmBackend.listAlarms()
+                    let deleted = !remaining.contains { $0.id == uuid.uuidString }
+                    return ExecutionReceipt(
+                        toolCallID: toolCallID,
+                        requestID: requestID,
+                        operation: operation,
+                        backend: .applePublicFramework,
+                        status: deleted ? .verified : .partial,
+                        verificationStatus: deleted ? verification : .partial,
+                        completeForScope: deleted,
+                        source: alarmBackend.backendSourceName,
+                        reason: deleted ? nil : "alarmkit_delete_readback_still_present",
+                        readbackValue: .bool(deleted),
+                        payload: [
+                            "ownership": .string("assistant_alarmkit"),
+                            "alarm_id": .string(uuid.uuidString),
+                            "deleted": .bool(deleted)
+                        ],
+                        executionLocality: .localDevice
+                    )
+                } catch {
+                    return unavailableAppleReceipt(operation: operation, source: alarmBackend.backendSourceName, reason: "alarmkit_delete_failed: \(error.localizedDescription)", requestID: requestID, toolCallID: toolCallID)
+                }
+
+            default:
+                return unavailableAppleReceipt(operation: operation, source: alarmBackend.backendSourceName, reason: "unsupported_alarm_mutation", requestID: requestID, toolCallID: toolCallID)
+            }
+        }
     }
 
     private func unavailableAppleReceipt(operation: String, source: String, reason: String, requestID: String, toolCallID: String) -> ExecutionReceipt {

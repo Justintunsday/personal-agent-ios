@@ -6,14 +6,32 @@ import SwiftUI
 @main
 struct PersonalAgentApp: App {
     @StateObject private var store = AgentAppStore()
+    @State private var selectedTab: RootTab = .chat
     @Environment(\.scenePhase) private var scenePhase
 
     var body: some Scene {
         WindowGroup {
-            RootTabView()
+            RootTabView(selectedTab: $selectedTab)
                 .environmentObject(store)
                 .task {
                     await store.connect()
+                }
+                .onOpenURL { url in
+                    guard url.scheme?.lowercased() == "personalagent" else { return }
+                    switch url.host?.lowercased() {
+                    case "tasks", "approvals":
+                        selectedTab = .tasks
+                        Task {
+                            await store.loadTasks()
+                            await store.loadPermissions()
+                        }
+                    case "memory":
+                        selectedTab = .memory
+                    case "settings", "control":
+                        selectedTab = .controlCenter
+                    default:
+                        selectedTab = .chat
+                    }
                 }
                 .onChange(of: scenePhase) { phase in
                     if phase != .active {
@@ -32,37 +50,51 @@ struct PersonalAgentApp: App {
     }
 }
 
+private enum RootTab: Hashable {
+    case chat
+    case history
+    case tasks
+    case memory
+    case controlCenter
+}
+
 @MainActor
 private struct RootTabView: View {
     @EnvironmentObject private var store: AgentAppStore
+    @Binding var selectedTab: RootTab
 
     var body: some View {
-        TabView {
+        TabView(selection: $selectedTab) {
             NavigationStack {
                 ChatView()
             }
             .tabItem { Label("对话", systemImage: "bubble.left.and.bubble.right") }
+            .tag(RootTab.chat)
 
             NavigationStack {
                 ConversationsView()
             }
             .tabItem { Label("历史", systemImage: "clock.arrow.circlepath") }
+            .tag(RootTab.history)
 
             NavigationStack {
                 TasksView()
             }
             .badge(store.pendingApprovals.count)
             .tabItem { Label("任务", systemImage: "checklist") }
+            .tag(RootTab.tasks)
 
             NavigationStack {
                 MemoryView()
             }
             .tabItem { Label("记忆", systemImage: "brain") }
+            .tag(RootTab.memory)
 
             NavigationStack {
                 MoreHubView()
             }
             .tabItem { Label("控制中心", systemImage: "shield.lefthalf.filled") }
+            .tag(RootTab.controlCenter)
         }
     }
 }

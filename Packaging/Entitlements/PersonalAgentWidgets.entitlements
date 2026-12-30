@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  PersonalAgentWidgets.appex minimal entitlements (Spec §6.2, §19.4):
+  Read-only lock-screen-safe Widget & Live Activity renderer; holds ZERO privileged execution capability.
+-->
+<plist version="1.0">
+<dict>
+	<key>application-identifier</key>
+	<string>com.personalagent.ios.widgets</string>
+	<key>keychain-access-groups</key>
+	<array>
+		<string>com.personalagent.shared</string>
+	</array>
+</dict>
+</plist>

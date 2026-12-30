@@ -215,7 +215,7 @@ def main() -> None:
     parser.add_argument("--agentd", type=Path, help="Path to agentd or agentd-launcher")
     parser.add_argument("--execd", type=Path, help="Path to agent-execd or agent-execd-launcher")
     parser.add_argument("--deb", type=Path, help="Installed or built .deb path for SHA-256 attribution")
-    parser.add_argument("--package-version", default="0.6.0-phase6-ready")
+    parser.add_argument("--package-version", default="0.7.0-ios26-native")
     parser.add_argument("--bench-iterations", type=int, default=10)
     parser.add_argument("--output-json", type=Path, required=True)
     parser.add_argument("--output-md", type=Path, required=True)

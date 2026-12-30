@@ -49,11 +49,12 @@ python3 scripts/build_ios_app.py --platform device --scheme roothide --require-l
 python3 scripts/build_ios_app.py --platform device --scheme rootless --require-liquid-glass
 ```
 What this verifies automatically:
-- Compiles `PersonalAgent.app` with `-D PERSONAL_AGENT_IOS26` and checks linked `glassEffect`/`GlassEffectContainer` symbols (`nm -u`) and `vtool -show-build` SDK 26.
+- Compiles `PersonalAgent.app` with `-D PERSONAL_AGENT_IOS26` (Liquid Glass + `AppIntents` + `LiveActivityController`) and embeds `PlugIns/PersonalAgentWidgets.appex` (`WidgetKit` + `ActivityKit` Dynamic Island + iOS 26 `AlarmKit` Live Activity).
+- Verifies linked `glassEffect`/`GlassEffectContainer` symbols (`nm -u`), `vtool -show-build` SDK 26 on both `PersonalAgent` and `PersonalAgentWidgets`, and `otool -L` linkage for `AppIntents`, `WidgetKit`, `ActivityKit`, and weak-linked `AlarmKit`.
 - Compiles `agentd`, `agent-execd`, `agentd-launcher`, `agent-execd-launcher` for `arm64-apple-ios`.
-- Signs executables with least-privilege entitlements (`container-required = false` for daemons) and packages both:
-  - RootHide: `com.personalagent.ios_0.6.0-phase6-ready_iphoneos-arm64e.deb` (unprefixed layout, zero `var/jb` paths)
-  - Rootless: `com.personalagent.ios_0.6.0-phase6-ready_iphoneos-arm64.deb` (`var/jb/` layout)
+- Signs inside-out (`PersonalAgentWidgets.appex` first, then `PersonalAgent.app`) with least-privilege entitlements (`container-required = false` for daemons) and packages both:
+  - RootHide: `com.personalagent.ios_0.7.0-ios26-native_iphoneos-arm64e.deb` (unprefixed layout, zero `var/jb` paths)
+  - Rootless: `com.personalagent.ios_0.7.0-ios26-native_iphoneos-arm64.deb` (`var/jb/` layout)
 - Runs `Packaging/RootHide/verify_package.py` checking Debian archive integrity, non-root `UserName=mobile` LaunchDaemons, `sh -n` maintainer scripts, zero `node26`/`opencode`/`codex` dependencies, and Mach-O `arm64` / `PLATFORM_IOS` headers.
 
 ### Theos Alternative for C Launchers
@@ -72,14 +73,14 @@ THEOS=~/theos make -C Packaging/TheosLauncher FINALPACKAGE=1 THEOS_PACKAGE_SCHEM
    ```
 2. Install the RootHide `.deb` downloaded from GitHub Actions `personal-agent-ios26-artifacts`:
    ```sh
-   dpkg -i com.personalagent.ios_0.6.0-phase6-ready_iphoneos-arm64e.deb
+   dpkg -i com.personalagent.ios_0.7.0-ios26-native_iphoneos-arm64e.deb
    ```
 3. Run the **turnkey one-shot acceptance collector** (automatically executes `agentd --probe`, `agentd --smoke`, and `agent-execd --smoke` strictly as UID 501 `mobile`, audits LaunchDaemons & Codex §11.5 Mach-O entitlements, runs `Benchmarks/benchmark_harness.py`, and generates Spec §28 JSON + Spec §32 9-section Markdown):
    ```sh
    python3 scripts/vphone_one_shot_verify.py \
      --mode live-device \
      --device-kind vphone \
-     --deb com.personalagent.ios_0.6.0-phase6-ready_iphoneos-arm64e.deb \
+     --deb com.personalagent.ios_0.7.0-ios26-native_iphoneos-arm64e.deb \
      --output-json Evidence/vphone-evidence.json \
      --output-md Evidence/vphone-report.md
    ```

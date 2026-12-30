@@ -159,14 +159,19 @@ public actor ExecutionBrokerEngine: ExecutionBrokerProtocol {
 
         case "alarms.list":
             if selectedBackend == .applePublicFramework {
-                receipt = appleAdapter.queryAssistantAlarms(requestID: request.requestID, toolCallID: toolCallID)
+                receipt = await appleAdapter.queryAssistantAlarms(requestID: request.requestID, toolCallID: toolCallID)
             } else {
                 receipt = await controlAdapter.invoke(operation: request.operation, parameters: request.parameters, requestID: request.requestID, toolCallID: toolCallID)
             }
 
         case "alarms.create", "alarms.update", "alarms.set_enabled", "alarms.delete":
             if selectedBackend == .applePublicFramework {
-                receipt = appleAdapter.mutateAssistantAlarm(operation: request.operation, requestID: request.requestID, toolCallID: toolCallID)
+                receipt = await appleAdapter.mutateAssistantAlarm(
+                    operation: request.operation,
+                    parameters: request.parameters,
+                    requestID: request.requestID,
+                    toolCallID: toolCallID
+                )
             } else {
                 receipt = await controlAdapter.invoke(operation: request.operation, parameters: request.parameters, requestID: request.requestID, toolCallID: toolCallID)
             }

@@ -41,14 +41,14 @@
 When your vPhone (`iOS 26.6.2`, `iphoneos-arm64e`, RootHide) is online, execute all phases (Phase 0 -> Phase 6) in one consolidated session:
 
 ### Step A: Download CI Build Artifacts & Verify Checksums
-1. Download `personal-agent-ios26-artifacts` from the latest green `Build iOS 26 Liquid Glass App & RootHide Deb` GitHub Actions run (`Justintunsday/personal-agent-ios`).
+1. Download `personal-agent-ios26-artifacts` from the latest green `Build iOS 26 Liquid Glass App & RootHide Package` GitHub Actions run (`Justintunsday/personal-agent-ios`).
 2. Copy the RootHide package and `.ipa` to the vPhone:
-   - `com.personalagent.ios_0.6.0-phase6-ready_iphoneos-arm64e.deb`
-   - `PersonalAgent-0.6.0-roothide.ipa`
+   - `com.personalagent.ios_0.7.0-ios26-native_iphoneos-arm64e.deb`
+   - `PersonalAgent-0.7.0-roothide.ipa` (contains embedded `PlugIns/PersonalAgentWidgets.appex`)
 3. Verify Debian architecture & install strictly via `dpkg -i` (NEVER copy binaries manually to `/var/mobile`):
    ```sh
    dpkg --print-architecture   # MUST output: iphoneos-arm64e
-   dpkg -i com.personalagent.ios_0.6.0-phase6-ready_iphoneos-arm64e.deb
+   dpkg -i com.personalagent.ios_0.7.0-ios26-native_iphoneos-arm64e.deb
    ```
 
 ### Step B: Run Turnkey One-Shot Automated Device Acceptance
@@ -58,17 +58,18 @@ Execute the consolidated collector on the vPhone (automatically drops privileges
 python3 scripts/vphone_one_shot_verify.py \
   --mode live-device \
   --device-kind vphone \
-  --deb com.personalagent.ios_0.6.0-phase6-ready_iphoneos-arm64e.deb \
+  --deb com.personalagent.ios_0.7.0-ios26-native_iphoneos-arm64e.deb \
   --bench-iterations 20 \
   --output-json Evidence/vphone-ios26-evidence.json \
   --output-md Evidence/vphone-ios26-report.md
 ```
 
-### Step C: Interactive & Subsystem Feature Checklist on vPhone (Phase 1–5 Live Checks)
-1. **Phase 0/1 Native Core & Liquid Glass UI**:
+### Step C: Interactive & Subsystem Feature Checklist on vPhone (Phase 1–5 + iOS 26 Native Checks)
+1. **Phase 0/1 Native Core, Liquid Glass UI & Native iOS 26 `AlarmKit` / `AppIntents` / `WidgetKit`**:
    - Launch `PersonalAgent.app` (signed via TrollStore/AppSync/Sileo as appropriate for vPhone); confirm iOS 26 Liquid Glass chrome renders cleanly and connects over protected Unix Domain Socket to non-root `agentd` (`ps aux | grep agentd` confirms UID `mobile`, `openCode=0`, `codex=0`).
    - Grant explicit Flash provider authorization in Settings & send a normal Chinese question -> confirm streaming SSE reply, `T1..T10` trace, and 0 unintended writes on Spec §9.3 advisory questions.
-   - Verify EventKit (Calendar/Reminders), AlarmKit (or documented fallback), and `settings.get` / `settings.set` (`brightness`, `volume`, `low_power`, `orientation_lock`) with mandatory independent readback; record exact pass/`UNAVAILABLE` per capability on real Build `23G90`.
+   - Verify EventKit (Calendar/Reminders), iOS 26 **`AlarmKit`** authorization & assistant-owned alarm create/readback/delete in Settings (note: AlarmKit firing requires Apple AlarmKit entitlement or jailbreak entitlement trust on vPhone; record exact authorization/error outcome honestly), **`AppIntents` / Shortcuts** (`AskPersonalAgentIntent`, `CheckPersonalAgentStatusIntent`, `OpenPersonalAgentIntent`), and **`PersonalAgentWidgets.appex`** (Home/Lock Screen status widget + Dynamic Island task Live Activity with strictly lock-screen-safe text).
+   - Verify `settings.get` / `settings.set` (`brightness`, `volume`, `low_power`, `orientation_lock`) with mandatory independent readback (once `ios-control-bridge` iOS 26 port is installed); record exact pass/`UNAVAILABLE` per capability on real Build `23G90`.
 2. **Phase 2 Multi-Step Workflows & Pre-Auth**:
    - Confirm L2 multi-step read+write pauses for single explicit confirmation card, and that tampering or expiry produces 0 side effects.
    - Confirm bounded P1 pre-auth rule (e.g., weekday 22:00 volume <= 25%) executes and does not fight manual user overrides.
