@@ -182,6 +182,9 @@ public actor OpenCodeSupervisor {
         let sanitizedEnv: [String: String] = [
             "PATH": config.runtimePATH,
             "HOME": workspaceURL.path,
+            // OpenCode 2.6.7 otherwise discovers the caller's project config.
+            "OPENCODE_CONFIG": workspaceURL.appendingPathComponent("opencode.json").path,
+            "OPENCODE_CONFIG_PROJECT_DISABLE": "1",
             "TMPDIR": tmpURL.path,
             "LANG": "en_US.UTF-8"
         ]

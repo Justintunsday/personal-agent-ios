@@ -401,7 +401,13 @@ argv = sys.argv[1:]
 home = os.environ.get("HOME", "")
 mode = stat.S_IMODE(os.stat(home).st_mode) if home and os.path.exists(home) else 0
 leaked = [k for k in ["FLASH_API_KEY", "DOTS_BRIDGE_API_KEY", "IRB_PAIRING_SECRET", "OPENCODE_SERVER_PASSWORD", "SSH_AUTH_SOCK"] if k in os.environ]
-cfg_exists = os.path.exists(os.path.join(home, "opencode.json"))
+cfg = os.environ.get("OPENCODE_CONFIG")
+assert cfg == os.path.join(home, "opencode.json")
+assert os.environ.get("OPENCODE_CONFIG_PROJECT_DISABLE") == "1"
+with open(cfg) as stream:
+    policy = json.load(stream)["permission"]
+assert all(policy[key] == "deny" for key in ("bash", "edit", "webfetch"))
+cfg_exists = os.path.exists(cfg)
 if "SLEEP_SLOW" in " ".join(argv):
     time.sleep(0.35)
 print(json.dumps({"type": "meta", "argv": argv, "home_mode_octal": oct(mode), "leaked_secrets": leaked, "isolated_cfg": cfg_exists}))
